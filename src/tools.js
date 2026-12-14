@@ -26,6 +26,10 @@ const BRIDGE_PAGE = 200
 const LIST_SCAN_CAP = 800
 const COUNT_SCAN_CAP = 500
 const COUNT_CACHE_MS = 5000
+// A cold sidecar (venv check + model probe) is usually up in a few seconds.
+const DEFAULT_WAIT_FOR_START_MS = 20_000
+// Panel list/count routes poll; they get a shorter budget than a tool call.
+const LIST_WAIT_FOR_START_MS = 8_000
 
 export class MemoryUnavailableError extends Error {
   constructor(message = 'memory sidecar is not running; open Settings > Memory and start it') {
@@ -130,21 +134,68 @@ export function createMemoryOps(deps) {
   const activity = deps.activity
   const getClient = deps.getClient
   const ensureClient = deps.ensureClient ?? deps.getClient
+  const sidecarStatus = typeof deps.sidecarStatus === 'function' ? deps.sidecarStatus : () => null
   const contextOf = deps.contextOf
   /** Known project keys, used only by an explicit cross-project search. */
   const projectKeys = typeof deps.projectKeys === 'function' ? deps.projectKeys : () => []
   const countCache = new Map()
 
-  function ready() {
-    const client = getClient()
-    if (!client) throw new MemoryUnavailableError()
-    return client
+  /**
+   * A client, waiting for an idle-stopped sidecar to come back.
+   *
+   * The sidecar stops after `sidecar.idleStopMs` of no memory traffic and the
+   * plugin starts it again on the next call. Throwing "not running" straight
+   * away turned that normal wake-up into a user-visible error on every call
+   * (and the panel showed it on each poll), so the call waits for the start.
+   */
+  async function acquire(scope = {}) {
+    const existing = getClient()
+    if (existing) return existing
+    // Nothing can start it here (some hosts inject only a client getter), so
+    // waiting would just delay the same error.
+    if (typeof ensureClient !== 'function' || ensureClient === getClient) {
+      throw new MemoryUnavailableError()
+    }
+    const configured = Number(settings()?.sidecar?.waitForStartMs)
+    const budget = Number.isFinite(scope.waitMs) && scope.waitMs > 0
+      ? scope.waitMs
+      : Number.isFinite(configured) && configured >= 0
+        ? configured
+        : DEFAULT_WAIT_FOR_START_MS
+    let timer = null
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), Math.max(0, budget))
+      timer.unref?.()
+    })
+    const attempt = Promise.resolve()
+      .then(() => (typeof ensureClient === 'function' ? ensureClient() : null))
+      .catch((error) => error)
+    attempt.catch(() => {})
+    try {
+      const result = await Promise.race([attempt, timeout])
+      if (result && result !== null && !(result instanceof Error)) return result
+      if (result instanceof Error) throw new MemoryUnavailableError(result.message)
+      const status = sidecarStatus() ?? {}
+      const detail = status.state === 'starting'
+        ? 'the memory engine is still starting'
+        : status.state === 'failed' && status.lastError
+          ? String(status.lastError)
+          : 'the memory engine is not ready'
+      throw new MemoryUnavailableError(`${detail}; retry in a moment`)
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 
   async function start() {
     const client = await ensureClient()
     if (!client) throw new MemoryUnavailableError()
     return client
+  }
+
+  /** Panel routes poll, so they wait less than a tool call unless told otherwise. */
+  function listWaitMs(scope = {}) {
+    return Number.isFinite(scope.waitMs) && scope.waitMs > 0 ? scope.waitMs : LIST_WAIT_FOR_START_MS
   }
 
   function context(scope = {}) {
@@ -232,7 +283,7 @@ export function createMemoryOps(deps) {
     assertEnabled()
     const query = typeof scope.query === 'string' ? scope.query.trim() : ''
     if (!query) throw new MemoryRequestError('query is required', 'query_required')
-    const client = ready()
+    const client = await acquire()
     const ctx = context(scope)
     const tiers = normalizeTierList(scope.tiers)
     const limit = clampInteger(scope.limit, 10, 1, 30)
@@ -313,7 +364,7 @@ export function createMemoryOps(deps) {
     if (tier !== 'personal' && !ctx.projectKey) {
       return { items: [], total: 0, offset, limit }
     }
-    const { items } = await scanUnified(ready(), ctx, {
+    const { items } = await scanUnified(await acquire({ waitMs: listWaitMs(scope) }), ctx, {
       cap: LIST_SCAN_CAP,
       need: offset + limit,
       options: optionsOf(scope),
@@ -330,7 +381,7 @@ export function createMemoryOps(deps) {
     const id = typeof scope.id === 'string' ? scope.id.trim() : ''
     if (!id) throw new MemoryRequestError('id is required', 'id_required')
     const ctx = context(scope)
-    const raw = await locate(ready(), ctx, id, optionsOf(scope))
+    const raw = await locate(await acquire(), ctx, id, optionsOf(scope))
     if (!raw) throw new MemoryRequestError('memory not found', 'not_found')
     const tier = scope.tier ?? tierOfItem(raw, { projectKey: ctx.projectKey }) ?? 'personal'
     return { item: normalizeOne(raw, tier, ctx), raw, scene: sceneOf(raw), kind: kindOf(raw) }
@@ -343,7 +394,7 @@ export function createMemoryOps(deps) {
     const content = typeof scope.content === 'string' ? scope.content.trim() : ''
     if (!id) throw new MemoryRequestError('id is required', 'id_required')
     if (!content) throw new MemoryRequestError('content is required', 'content_required')
-    const client = ready()
+    const client = await acquire()
     const ctx = context(scope)
     const raw = await locate(client, ctx, id, optionsOf(scope))
     if (!raw) throw new MemoryRequestError('memory not found', 'not_found')
@@ -381,7 +432,7 @@ export function createMemoryOps(deps) {
     if (tier !== 'personal' && tier !== 'project' && tier !== 'session') {
       throw new MemoryRequestError(`unknown tier ${JSON.stringify(tier)}`, 'unknown_tier')
     }
-    const client = ready()
+    const client = await acquire()
     const ctx = context(scope)
     const raw = await locate(client, ctx, id, optionsOf(scope))
     if (!raw) throw new MemoryRequestError('memory not found', 'not_found')
@@ -403,7 +454,7 @@ export function createMemoryOps(deps) {
     assertEnabled()
     const id = typeof scope.id === 'string' ? scope.id.trim() : ''
     if (!id) throw new MemoryRequestError('id is required', 'id_required')
-    const client = ready()
+    const client = await acquire()
     const bridgeHistory = bridgeMethod(client, 'bridgeHistory')
     if (!bridgeHistory) return { id, events: [] }
     const response = await bridgeHistory({ memory_id: id }, optionsOf(scope))
@@ -425,7 +476,7 @@ export function createMemoryOps(deps) {
     const id = typeof scope.id === 'string' ? scope.id.trim() : ''
     if (!id) throw new MemoryRequestError('id is required', 'id_required')
     const ctx = context(scope)
-    const client = ready()
+    const client = await acquire()
     const raw = await locate(client, ctx, id, optionsOf(scope))
     if (!raw) throw new MemoryRequestError('memory not found', 'not_found')
     const scene = sceneOf(raw)
@@ -452,7 +503,7 @@ export function createMemoryOps(deps) {
     assertEnabled()
     if (scope.confirm !== 'PURGE') throw new MemoryRequestError('confirm PURGE is required', 'confirm_required')
     const ctx = context(scope)
-    const client = ready()
+    const client = await acquire()
     const tiers = normalizeTierList(undefined, ['personal', 'project', 'session'])
     const rows = []
     for (const tier of tiers) {
@@ -527,7 +578,7 @@ export function createMemoryOps(deps) {
     const keep = typeof scope.keep === 'string' ? scope.keep : ''
     if (drop.length === 0) throw new MemoryRequestError('drop is required', 'drop_required')
     if (keep && drop.includes(keep)) throw new MemoryRequestError('keep cannot be dropped', 'keep_dropped')
-    const client = ready()
+    const client = await acquire()
     const ctx = context(scope)
     let merged = 0
     for (const id of drop) {
@@ -556,7 +607,7 @@ export function createMemoryOps(deps) {
     if (tier === 'project' && !ctx.projectKey) tier = 'personal'
     if (tier !== 'personal' && !ctx.projectKey) throw new MemoryRequestError('project tier needs a project key', 'project_required')
     if (tier === 'session' && !ctx.sessionId) throw new MemoryRequestError('session tier needs a session id', 'session_required')
-    const client = scope.awaitStart === false ? ready() : await start()
+    const client = scope.awaitStart === false ? getClient() : await start()
     const result = await client.add({
       data: [{ role: 'user', content }],
       ...writeScope(tier, ctx),
@@ -579,7 +630,7 @@ export function createMemoryOps(deps) {
     if (cached && Date.now() - cached.at < COUNT_CACHE_MS) return { ...cached.value }
     const result = { personal: 0, project: 0, session: 0 }
     try {
-      const { items } = await scanUnified(ready(), ctx, { cap: COUNT_SCAN_CAP, options: optionsOf(scope) })
+      const { items } = await scanUnified(await acquire({ waitMs: listWaitMs(scope) }), ctx, { cap: COUNT_SCAN_CAP, options: optionsOf(scope) })
       for (const item of items) {
         for (const tier of ['personal', 'project', 'session']) {
           if (matchesTier(item, tier, ctx)) {
