@@ -811,6 +811,9 @@ function createRuntime(ctx, config) {
         activity,
         getClient,
         ensureClient,
+        // Lets an "unavailable" message say whether the engine is starting or
+        // stopped, instead of always telling the user to press Start.
+        sidecarStatus: () => (sidecar ? sidecar.status() : null),
         contextOf,
         projectKeys: () => Object.keys(state?.data?.projects ?? {}),
         readProjectIndex,

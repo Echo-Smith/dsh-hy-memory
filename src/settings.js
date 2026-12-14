@@ -19,7 +19,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   llm: { source: 'dsh', provider: '', model: '', baseURL: '', maxTokens: 4096, agentMaxTokens: 4096, timeoutMs: 180000, disableReasoning: true },
   embedding: { mode: 'local' },
   ui: { sessionPanel: true },
-  sidecar: { pythonPath: '', port: 0, idleStopMs: 1800000, prewarm: true },
+  // idleStopMs 0 = keep the engine up. It used to stop after 30 minutes, and the
+  // next memory call then failed with "sidecar is not running" while a cold start
+  // (first run downloads a ~79 MB embedding model) ran in the background.
+  sidecar: { pythonPath: '', port: 0, idleStopMs: 0, prewarm: true },
   lifecycle: { maxPerTier: 2000, archiveOnCap: false },
   permissions: { disabledCaptureProjects: [] },
 })
@@ -38,10 +41,29 @@ export function mergeSettings(base, patch) {
   return out
 }
 
+// The previous default. Profiles saved with it are migrated once to "keep the
+// engine running"; a value the user chose deliberately is left alone.
+const LEGACY_IDLE_STOP_MS = 1_800_000
+
+export function migrateSettings(settings) {
+  if (!isObject(settings?.sidecar)) return settings
+  if (settings.sidecar.idleStopMs !== LEGACY_IDLE_STOP_MS) return settings
+  return {
+    ...settings,
+    sidecar: { ...settings.sidecar, idleStopMs: DEFAULT_SETTINGS.sidecar.idleStopMs },
+  }
+}
+
 export async function loadSettings() {
   try {
     const raw = await readFile(settingsPath(), 'utf8')
-    return mergeSettings(DEFAULT_SETTINGS, JSON.parse(raw))
+    const merged = mergeSettings(DEFAULT_SETTINGS, JSON.parse(raw))
+    const migrated = migrateSettings(merged)
+    if (migrated !== merged) {
+      // Persist the migration so the panel shows the value actually in effect.
+      await saveSettings(migrated)
+    }
+    return migrated
   } catch (error) {
     if (error?.code === 'ENOENT') return structuredClone(DEFAULT_SETTINGS)
     throw error
