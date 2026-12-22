@@ -34,7 +34,12 @@ const staging = arg('staging', join(tmpdir(), `hy-memory-publish-${Date.now()}`)
 const registry = arg('registry', '')
 const dist = join(ROOT, 'dist')
 
-const ENTRY = ['index.js', 'build.mjs', 'cordis.patch.yml', 'client.js', 'client-src', 'src', 'bridge', 'locale', 'icon.svg', 'docs/screenshots', 'package.json', 'README.md', 'README.zh.md', 'CHANGELOG.md', 'LICENSE']
+const ENTRY = [
+  'index.js', 'build.mjs', 'cordis.patch.yml', 'client.js', 'client-src', 'src', 'bridge',
+  'locale', 'icon.svg', 'docs/DETAIL.zh.md', 'docs/DETAIL.en.md', 'docs/preview.zh.svg',
+  'docs/preview.en.svg', 'docs/screenshots', 'package.json', 'README.md', 'README.en.md',
+  'README.zh.md', 'CHANGELOG.md', 'LICENSE',
+]
 
 function exec(command, commandArgs, { cwd = staging, env = process.env } = {}) {
   return execFileSync(command, commandArgs, { cwd, env, encoding: 'utf8' })
@@ -98,7 +103,7 @@ const packed = exec('npm', ['pack', '--pack-destination', dist, '--json'])
 const [{ filename, files }] = JSON.parse(packed)
 const tarball = join(dist, filename)
 const names = files.map((file) => file.path)
-for (const required of ['index.js', 'client.js', 'cordis.patch.yml', 'locale/zh.json', 'bridge/hy_bridge.py']) {
+for (const required of ['index.js', 'client.js', 'cordis.patch.yml', 'locale/zh.json', 'bridge/hy_bridge.py', 'docs/DETAIL.zh.md', 'docs/DETAIL.en.md', 'docs/preview.zh.svg', 'docs/preview.en.svg']) {
   if (!names.includes(required)) throw new Error(`tarball is missing ${required}`)
 }
 if (names.some((file) => file.startsWith('node_modules/') || file.startsWith('venv/'))) throw new Error('tarball contains local state')

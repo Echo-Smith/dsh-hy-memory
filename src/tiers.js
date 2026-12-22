@@ -183,6 +183,21 @@ function scoreOf(raw) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+function parseTags(raw) {
+  if (Array.isArray(raw)) return raw.map((tag) => String(tag ?? '').trim()).filter(Boolean)
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed)
+        if (Array.isArray(parsed)) return parsed.map((tag) => String(tag ?? '').trim()).filter(Boolean)
+      } catch {}
+    }
+    if (trimmed) return trimmed.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean)
+  }
+  return []
+}
+
 export function normalizeItem(raw, context = {}) {
   const tier = context.tier ?? 'personal'
   const id = String(raw?.memory_id ?? raw?.id ?? raw?.node_id ?? '')
@@ -193,7 +208,7 @@ export function normalizeItem(raw, context = {}) {
     tier,
     layer: String(raw?.layer ?? ''),
     status: String(raw?.status ?? 'active'),
-    tags: Array.isArray(raw?.tags) ? raw.tags.map(String) : [],
+    tags: parseTags(raw?.tags),
     createdAt: toMillis(raw?.gmt_created ?? raw?.created_at ?? raw?.memory_at ?? raw?.createdAt),
     updatedAt: toMillis(raw?.gmt_modified ?? raw?.updated_at ?? raw?.gmt_created ?? raw?.created_at ?? raw?.updatedAt ?? raw?.createdAt),
   }

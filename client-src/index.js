@@ -13,7 +13,8 @@ import { NS, dictionaries } from './locale.js'
 import { hideForeignNavIcons } from './nav.js'
 import { SettingsSection } from './panel.js'
 import { SessionMemoryView } from './session-panel.js'
-import { Icon, PanelErrorBoundary, useLocaleSubscription } from './ui.js'
+import { MEMORY_TOOL_NAMES, MemoryToolCard } from './tool-views.js'
+import { PluginMark, PanelErrorBoundary, useLocaleSubscription } from './ui.js'
 
 const SECTION_ID = 'hy-memory'
 const TAB_ID = 'hy-memory'
@@ -36,26 +37,24 @@ const NAV_CSS = [
   // the whole box and pinning the glyph box removes that ambiguity.
   '.hm-navLabel{display:inline-flex;align-items:center;gap:8px;min-width:0;vertical-align:middle;line-height:1.2}',
   '.hm-navLabel .hm-navText{display:inline-block;line-height:inherit}',
-  '.hm-navGlyph{flex:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;color:currentColor}',
-  '.hm-navGlyph svg{display:block;width:16px;height:16px}',
-  // Kept as a fast path only; the runtime hider below does not depend on the
-  // shell's markup shape.
+  '.hm-navGlyph{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;color:currentColor}',
+  '.hm-navGlyph svg{display:block;width:18px;height:18px}',
+  // Kept as a fast path only; the wrapper-aware :has() rule below hides the
+  // shell's icon slot synchronously on frame 0 even when the gear svg is nested
+  // inside a wrapper element, eliminating the post-paint jump.
   'button:has(.hm-navLabel) > svg:first-child{display:none}',
+  ':is(button,a,[role="menuitem"],li):has(.hm-navLabel)>:is(svg,:has(svg)):not(:has(.hm-navGlyph)){display:none!important}',
 ].join('')
 const NAV_HIDDEN_ATTR = 'data-hm-nav-hidden'
 
-/** The nav label node: an outlined brain plus the translated name. */
+/** The nav label node: the plugin constellation mark plus the translated name. */
 function navLabelNode(t) {
   return React.createElement('span', { className: 'hm-navLabel' },
     // The wrapper, not the svg, carries the ownership class: an Icon component
     // may render its own <svg> without forwarding `className`, and the hider
     // then mistook our glyph for the shell's and hid it.
     React.createElement('span', { className: 'hm-navGlyph' },
-      React.createElement(Icon, {
-        name: 'brain',
-        size: 16,
-        strokeWidth: 1.5,
-      })),
+      React.createElement(PluginMark, { size: 18 })),
     React.createElement('span', { className: 'hm-navText' }, t('nav.label')))
 }
 
@@ -87,15 +86,15 @@ function installNavGlyph() {
   hideShellIcons()
 
   let observer = null
-  let scheduled = null
+  let pendingMicrotask = false
   if (typeof MutationObserver === 'function' && document.body !== undefined && document.body !== null) {
     observer = new MutationObserver(() => {
-      if (scheduled !== null) return
-      scheduled = setTimeout(() => {
-        scheduled = null
+      if (pendingMicrotask) return
+      pendingMicrotask = true
+      queueMicrotask(() => {
+        pendingMicrotask = false
         hideShellIcons()
-      }, 120)
-      scheduled.unref?.()
+      })
     })
     try {
       observer.observe(document.body, { childList: true, subtree: true })
@@ -105,8 +104,7 @@ function installNavGlyph() {
   }
 
   return () => {
-    if (scheduled !== null) clearTimeout(scheduled)
-    scheduled = null
+    pendingMicrotask = false
     try {
       observer?.disconnect()
     } catch {}
@@ -143,8 +141,25 @@ function HyMemorySessionPane(props) {
     React.createElement(SessionMemoryView, { ...props, t }))
 }
 
+function HyMemoryTabTitle(props) {
+  useLocaleSubscription(props)
+  const t = translatorOf(props)
+  const tab = typeof props.useTabInfo === 'function' ? props.useTabInfo()?.tab : null
+  const label = typeof tab?.title === 'string' && tab.title !== '' ? tab.title : t('session.tabTitle')
+  return React.createElement(React.Fragment, null,
+    React.createElement(PluginMark, { size: 15, className: 'hm-tabTitleIcon' }),
+    label)
+}
+
+function HyMemoryToolView(props) {
+  useLocaleSubscription(props)
+  const t = translatorOf(props)
+  return React.createElement(PanelErrorBoundary, { t },
+    React.createElement(MemoryToolCard, { ...props, t }))
+}
+
 /**
- * Register the optional session tab type and its body.
+ * Register the optional session tab type, its tab-strip title icon, and its body.
  * @param ctx - context carrying `sidebarRightTabs` and `slots`.
  * @param deps - locale binding and API handles for the pane.
  * @returns disposer removing everything installed here.
@@ -160,6 +175,7 @@ function installSessionPanel(ctx, deps) {
         guide: [{
           id: TAB_ID,
           order: 40,
+          icon: PluginMark,
           title: () => deps.t('session.tabTitle'),
           description: () => deps.t('session.tabDesc'),
         }],
@@ -169,6 +185,20 @@ function installSessionPanel(ctx, deps) {
       // down with it; the seat below is independent.
       console.error('hy-memory: session tab type could not be registered', error)
     }
+  }
+  try {
+    stops.push(ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+      name: 'sidebar.right.pane.tab.title',
+      key: TAB_ID,
+      locale: NS,
+      inject: () => ({
+        translate: deps.t,
+        subscribeLocale: deps.subscribeLocale,
+        localeSnapshot: deps.localeSnapshot,
+      }),
+    }, HyMemoryTabTitle)))
+  } catch (error) {
+    console.error('hy-memory: session tab title could not be registered', error)
   }
   try {
     stops.push(ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
@@ -195,6 +225,30 @@ function installSessionPanel(ctx, deps) {
       }
     }
   }
+}
+
+/** Register custom trajectory cards for all 7 memory tools. */
+function installToolViews(ctx, deps) {
+  return ctx.slots.inject('tool.call.toolview', () => {
+    const stops = []
+    for (const toolName of MEMORY_TOOL_NAMES) {
+      try {
+        stops.push(ctx.slots.register({
+          name: 'tool.call.toolview',
+          key: toolName,
+          locale: NS,
+          inject: () => ({
+            translate: deps.t,
+            subscribeLocale: deps.subscribeLocale,
+            localeSnapshot: deps.localeSnapshot,
+          }),
+        }, HyMemoryToolView))
+      } catch (error) {
+        console.error(`hy-memory: toolview ${toolName} could not be registered`, error)
+      }
+    }
+    return () => disposeAll(stops)
+  })
 }
 
 /**
@@ -318,6 +372,7 @@ export function apply(ctx) {
     }
   }
   ctx.effect(() => ctx.slots.inject('settings.section', registerSection), 'hy-memory: settings section')
+  ctx.effect(() => installToolViews(ctx, { t, subscribeLocale, localeSnapshot }), 'hy-memory: trajectory tool views')
 
   // The session pane is optional: read `ui.sessionPanel` once, then contribute
   // the tab type and its body. A false flag contributes neither, so the sidebar

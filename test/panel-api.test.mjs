@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createPanelApi, PANEL_ROUTE_DEFS, PANEL_ROUTE_PATHS, errorResponse, jsonResponse } from '../src/panel-api.js'
+import { createPanelApi, PANEL_ROUTE_DEFS, PANEL_ROUTE_PATHS, errorResponse, jsonResponse, parseChangelog } from '../src/panel-api.js'
 import { ActivityLog } from '../src/activity.js'
 import { createMemoryOps } from '../src/tools.js'
 import { DEFAULT_SETTINGS, mergeSettings } from '../src/settings.js'
@@ -66,6 +66,7 @@ test('every contract route is registered as an exact POST below /api', () => {
   assert.deepEqual([...PANEL_ROUTE_PATHS], [
     '/api/hy-memory/status',
     '/api/hy-memory/list',
+    '/api/hy-memory/add',
     '/api/hy-memory/update',
     '/api/hy-memory/history',
     '/api/hy-memory/stats',
@@ -506,4 +507,85 @@ test('snapshot import maps non-empty store, missing file and user mismatch to cl
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('parseChangelog parses recent versions, summaries and bold bullet leads', () => {
+  const sample = [
+    '# 更新日志',
+    '',
+    '## 0.3.0 (2026-12-23)',
+    '',
+    '个人记忆与关于页改版。',
+    '',
+    '### 新增',
+    '- **个人记忆卡片**：直接预览正文与标签。',
+    '- 支持手动添加记忆',
+    '',
+    '## 0.2.4',
+    '修掉空闲停止问题。',
+    '### 修复',
+    '- **等待启动**：调用等待侧车拉起。',
+  ].join('\n')
+  const releases = parseChangelog(sample, 4)
+  assert.equal(releases.length, 2)
+  assert.equal(releases[0].version, '0.3.0')
+  assert.equal(releases[0].date, '2026-12-23')
+  assert.equal(releases[0].summary, '个人记忆与关于页改版。')
+  assert.equal(releases[0].sections[0].title, '新增')
+  assert.deepEqual(releases[0].sections[0].items[0], { lead: '个人记忆卡片', body: '直接预览正文与标签。' })
+  assert.deepEqual(releases[0].sections[0].items[1], { lead: '', body: '支持手动添加记忆' })
+  assert.equal(releases[1].version, '0.2.4')
+})
+
+test('status includes parsed changelog and issue URL, and /add writes to personal scope', async () => {
+  let addedPayload = null
+  const { api } = harness({
+    getClient: () => ({
+      add: async (payload) => {
+        addedPayload = payload
+        return { success: true, memory_id: 'p-new' }
+      },
+    }),
+  })
+  const statusRes = await api.routes.find((r) => r.path.endsWith('/status')).fetch(post('status'))
+  const statusBody = await statusRes.json()
+  assert.equal(statusBody.ok, true)
+  assert.ok(Array.isArray(statusBody.data.package.changelog))
+  assert.ok(statusBody.data.package.changelog.length >= 1)
+  assert.ok(statusBody.data.package.issuesUrl.includes('/issues'))
+
+  const addRes = await api.routes.find((r) => r.path.endsWith('/add')).fetch(post('add', { tier: 'personal', content: '偏好中文回答' }))
+  const addBody = await addRes.json()
+  assert.equal(addRes.status, 200)
+  assert.equal(addBody.ok, true)
+  assert.equal(addBody.data.id, 'p-new')
+  assert.equal(addedPayload.agent_id, 'personal')
+  assert.equal(addedPayload.data[0].content, '偏好中文回答')
+})
+
+test('status exposes sanitized remote embedding config without leaking apiKey', async () => {
+  const { api } = harness({
+    settings: {
+      ...DEFAULT_SETTINGS,
+      embedding: {
+        mode: 'remote',
+        baseURL: 'https://embed.example/v1',
+        model: 'BAAI/bge-m3',
+        dims: 1024,
+        apiKey: 'sk-super-secret-key',
+      },
+    },
+  })
+  const res = await api.routes.find((r) => r.path.endsWith('/status')).fetch(post('status'))
+  const body = await res.json()
+  assert.equal(body.ok, true)
+  assert.deepEqual(body.data.embedding, {
+    mode: 'remote',
+    ready: true,
+    baseURL: 'https://embed.example/v1',
+    model: 'BAAI/bge-m3',
+    dims: 1024,
+    hasApiKey: true,
+  })
+  assert.equal('apiKey' in body.data.embedding, false, 'apiKey must never be returned in status')
 })

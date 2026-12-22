@@ -105,7 +105,7 @@ export function collectSearchItems(response) {
   return []
 }
 
-const TIER_ORDER = { personal: 0, project: 1, session: 2 }
+const TIER_ORDER = { personal: 0, memhub: 0, project: 1, session: 2 }
 
 /** Words and CJK bigrams, used when the embedder cannot separate a query. */
 export function lexicalTokens(text) {
@@ -143,17 +143,31 @@ export function lexicalScore(tokens, content) {
  * A zero-hit semantic search on a Chinese query is common with the local English
  * ONNX model, so this keeps recall useful without a remote embedder.
  */
-async function lexicalHits(client, query, context, user) {
+const LEXICAL_CACHE_TTL_MS = 15_000
+
+async function lexicalHits(client, query, context, user, cache = null) {
   const tokens = lexicalTokens(query)
   if (tokens.length === 0) return []
   if (typeof client.bridgeList !== 'function') return []
-  const page = await client.bridgeList({
-    user_ids: [user],
-    scene: 'all',
-    limit: 100,
-    offset: 0,
-  }, { timeoutMs: 4000 })
-  const rows = Array.isArray(page?.memories) ? page.memories : []
+  const now = Date.now()
+  let rows = null
+  if (cache && cache.user === user && cache.client === client && now - cache.at < LEXICAL_CACHE_TTL_MS && Array.isArray(cache.rows)) {
+    rows = cache.rows
+  } else {
+    const page = await client.bridgeList({
+      user_ids: [user],
+      scene: 'all',
+      limit: 100,
+      offset: 0,
+    }, { timeoutMs: 4000 })
+    rows = Array.isArray(page?.memories) ? page.memories : []
+    if (cache) {
+      cache.user = user
+      cache.client = client
+      cache.at = now
+      cache.rows = rows
+    }
+  }
   const hits = []
   for (const row of rows) {
     const score = lexicalScore(tokens, row?.content ?? row?.task ?? '')
@@ -377,9 +391,13 @@ export function createRecall(deps) {
   // evaluate to "undefined", so every caller's callback was skipped silently
   // while injection itself kept working.
   const onInjected = typeof deps.onInjected === 'function' ? deps.onInjected : null
+  const isBridgeMode = typeof deps.isBridgeMode === 'function' ? deps.isBridgeMode : () => false
+  const brokerRecall = typeof deps.brokerRecall === 'function' ? deps.brokerRecall : null
   const injectedTurn = new Map()
   // Sessions that already received the standing personal-write instruction.
   const instructedSession = new Set()
+  const lexicalCache = { user: '', client: null, at: 0, rows: null }
+  let lastBridgeErrorAt = 0
 
   function timeoutMs() {
     const configured = settings()?.recall?.timeoutMs
@@ -388,24 +406,40 @@ export function createRecall(deps) {
 
   async function search(client, query, context) {
     const config = settings()
-    const workspaceId = config.capture?.productivity === true ? workspaceIdFor(context.projectPath) : ''
+    const productivityOn = config.capture?.productivity === true
+    const workspaceId = productivityOn ? workspaceIdFor(context.projectPath) : ''
     const plan = recallPlan({ settings: config, projectKey: context.projectKey, sessionId: context.sessionId })
     const perTier = Math.max(3, Math.min(12, (config.recall?.maxItems ?? 5) * 2))
     const controller = new AbortController()
-    const bounded = await withDeadline(() => Promise.all(plan.map(async (entry) => {
+
+    // In default chat mode, project and session tiers query the exact same
+    // project agent (`project:<key>`) in the same vector store. Merge them into
+    // one bridge request and split hits host-side (3 requests -> 2, zero loss).
+    const projectEntry = !productivityOn ? plan.find((e) => e.tier === 'project') : null
+    const sessionEntry = !productivityOn ? plan.find((e) => e.tier === 'session') : null
+    const canCombineProjectSession = Boolean(projectEntry && sessionEntry && context.projectKey)
+    const tasks = []
+    if (canCombineProjectSession) {
+      for (const entry of plan) {
+        if (entry.tier === 'project') {
+          tasks.push({ kind: 'combined', entry: projectEntry })
+        } else if (entry.tier !== 'session') {
+          tasks.push({ kind: 'single', entry })
+        }
+      }
+    } else {
+      for (const entry of plan) tasks.push({ kind: 'single', entry })
+    }
+
+    const bounded = await withDeadline(() => Promise.all(tasks.map(async (task) => {
+      const entry = task.entry
+      const isCombined = task.kind === 'combined'
       const payload = {
         query,
-        limit: perTier,
+        limit: isCombined ? Math.min(20, perTier * 2) : perTier,
         ...entry.params,
-        // Only the session tier spans stores: the SDK's single-query default
-        // search is chat-only, and capture stores tool-bearing batches as
-        // working/coding experiences in a separate store.
-        // Capture defaults to the chat pipeline (productivity is opt-in), so a
-        // tier search must ask for chat, not for the auto-judged scene. When the
-        // productivity pipelines are on, the session tier also searches their
-        // stores, which only return rows for a matching workspace id.
-        scene: settings()?.capture?.productivity === true && entry.tier === 'session' ? 'all' : 'chat',
-        ...settings()?.capture?.productivity === true && entry.tier === 'session' && workspaceId
+        scene: productivityOn && entry.tier === 'session' ? 'all' : 'chat',
+        ...productivityOn && entry.tier === 'session' && workspaceId
           ? { workspace_id: workspaceId }
           : {},
       }
@@ -416,7 +450,23 @@ export function createRecall(deps) {
           timeoutMs: timeoutMs(),
         })
         const hits = collectSearchItems(response)
-        return {
+        if (isCombined) {
+          return [
+            {
+              tier: 'project',
+              projectKey: context.projectKey,
+              sessionId: context.sessionId,
+              items: hits.filter((item) => !item?.session_id || item.session_id === 'project'),
+            },
+            {
+              tier: 'session',
+              projectKey: context.projectKey,
+              sessionId: context.sessionId,
+              items: hits.filter((item) => !item?.session_id || item.session_id === context.sessionId || item.session_id === context.parentSessionId),
+            },
+          ]
+        }
+        return [{
           tier: entry.tier,
           projectKey: context.projectKey,
           sessionId: context.sessionId,
@@ -428,44 +478,19 @@ export function createRecall(deps) {
             : entry.tier === 'project'
               ? hits.filter((item) => !item?.session_id || item.session_id === 'project')
               : hits,
-        }
+        }]
       } catch (error) {
         log(`recall search failed for ${entry.tier}`, error)
-        return { tier: entry.tier, projectKey: context.projectKey, sessionId: context.sessionId, items: [] }
+        if (isCombined) {
+          return [
+            { tier: 'project', projectKey: context.projectKey, sessionId: context.sessionId, items: [] },
+            { tier: 'session', projectKey: context.projectKey, sessionId: context.sessionId, items: [] },
+          ]
+        }
+        return [{ tier: entry.tier, projectKey: context.projectKey, sessionId: context.sessionId, items: [] }]
       }
     })), timeoutMs(), controller)
-    const groups = bounded ?? []
-    const total = groups.reduce((sum, group) => sum + (group.items?.length ?? 0), 0)
-    if (total === 0) {
-      try {
-        const hits = await withDeadline(
-          () => lexicalHits(client, query, context, resolveUser(config)),
-          Math.max(300, Math.min(timeoutMs(), 1500)),
-          new AbortController(),
-        )
-        if (Array.isArray(hits) && hits.length > 0) {
-          return [{
-            tier: 'session',
-            projectKey: context.projectKey,
-            sessionId: context.sessionId,
-            items: hits.filter((hit) => hit.tier === 'session'),
-          }, {
-            tier: 'project',
-            projectKey: context.projectKey,
-            sessionId: context.sessionId,
-            items: hits.filter((hit) => hit.tier === 'project'),
-          }, {
-            tier: 'personal',
-            projectKey: context.projectKey,
-            sessionId: context.sessionId,
-            items: hits.filter((hit) => hit.tier === 'personal'),
-          }].filter((group) => group.items.length > 0 || group.tier !== 'personal')
-        }
-      } catch (error) {
-        log('lexical recall failed', error)
-      }
-    }
-    return groups
+    return Array.isArray(bounded) ? bounded.flat() : []
   }
 
   async function handlePreStep(payload, next) {
@@ -500,6 +525,78 @@ export function createRecall(deps) {
       }
       const query = extractQuery(payload.messages)
       if (!query) return decision
+      const context = contextOf(payload, session)
+
+      // MemHub bridge mode: auto-recall goes straight through MemHub's local
+      // broker without starting the local Python sidecar or injecting local
+      // `memory_*` tool instructions (tools belong to MemHub MCP).
+      if (isBridgeMode()) {
+        if (!brokerRecall) return decision
+        const controller = new AbortController()
+        const budgetMs = Math.max(timeoutMs(), 2500)
+        const reply = await withDeadline(
+          () => brokerRecall({ query, context, config, signal: controller.signal, timeoutMs: budgetMs }),
+          budgetMs,
+          controller,
+        )
+        if (!reply || reply.ok === false) {
+          const code = String(reply?.errorCode || 'broker_unavailable')
+          if (Date.now() - lastBridgeErrorAt > 60_000) {
+            lastBridgeErrorAt = Date.now()
+            activity?.record({
+              kind: 'error',
+              summary: 'MemHub bridge recall unavailable',
+              detail: code,
+              ok: false,
+            })
+          }
+          return decision
+        }
+        const queryTokens = lexicalTokens(query)
+        const merged = selectRecall(
+          [{ tier: 'memhub', projectKey: context.projectKey, sessionId: context.sessionId, items: reply.items ?? [] }],
+          { ...(config.recall ?? {}), minScore: 0, queryTokens },
+        )
+        if (typeof onInjected === 'function') {
+          onInjected({
+            items: merged.items.length,
+            chars: merged.text.length,
+            tiers: merged.items.map((item) => item.tier),
+            source: 'memhub',
+            sessionId: context.sessionId || '',
+            projectKey: context.projectKey || '',
+            query,
+            text: merged.text.slice(0, 4000),
+            entries: merged.items.map((item, index) => ({
+              id: item.id,
+              tier: item.tier,
+              score: typeof item.score === 'number' ? Number(item.score.toFixed(4)) : null,
+              rank: index + 1,
+              preview: String(item.content ?? '').slice(0, 200),
+            })),
+          })
+        }
+        if (!merged.text) return decision
+        const message = createMemoryMessage(merged.text, 'memhub')
+        const claimed = Array.isArray(payload.messages) ? payload.messages : []
+        const lastClaimed = decision.messages.findLastIndex((candidate) => claimed.includes(candidate))
+        const messages = lastClaimed >= 0
+          ? decision.messages.toSpliced(lastClaimed + 1, 0, message)
+          : [...decision.messages, message]
+        if (turn !== null) {
+          injectedTurn.set(sessionId, turn)
+          if (injectedTurn.size > 500) injectedTurn.delete(injectedTurn.keys().next().value)
+        }
+        activity?.record({
+          kind: 'recall',
+          tier: 'memhub',
+          summary: `recalled ${merged.items.length} memories via MemHub bridge`,
+          detail: query.slice(0, 160),
+          ok: true,
+        })
+        return { ...decision, messages }
+      }
+
       let client = getClient()
       if (!client && typeof warmClient === 'function') {
         // A cold sidecar answers in about a second, which is inside the step's
@@ -510,7 +607,6 @@ export function createRecall(deps) {
         }
       }
       if (!client) return withInstruction
-      const context = contextOf(payload, session)
       const groups = await search(client, query, context)
       const queryTokens = lexicalTokens(query)
       let merged = selectRecall(groups, { ...(config.recall ?? {}), queryTokens })
@@ -523,7 +619,7 @@ export function createRecall(deps) {
       if (merged.items.length < budgetItems) {
         try {
           const hits = await withDeadline(
-            () => lexicalHits(client, query, context, resolveUser(config)),
+            () => lexicalHits(client, query, context, resolveUser(config), lexicalCache),
             Math.max(300, Math.min(timeoutMs(), 1500)),
             new AbortController(),
           )
@@ -531,11 +627,15 @@ export function createRecall(deps) {
             lexicalUsed = true
             const seen = new Set(merged.items.map((item) => item.content))
             const extra = hits.filter((hit) => !seen.has(hit.content))
-            const merged_groups = [
-              ...groups,
-              { tier: 'session', projectKey: context.projectKey, sessionId: context.sessionId, items: extra },
-            ]
-            merged = selectRecall(merged_groups, config.recall ?? {})
+            if (extra.length > 0) {
+              const merged_groups = [
+                ...groups,
+                { tier: 'personal', projectKey: context.projectKey, sessionId: context.sessionId, items: extra.filter((h) => h.tier === 'personal') },
+                { tier: 'project', projectKey: context.projectKey, sessionId: context.sessionId, items: extra.filter((h) => h.tier === 'project') },
+                { tier: 'session', projectKey: context.projectKey, sessionId: context.sessionId, items: extra.filter((h) => h.tier === 'session') },
+              ]
+              merged = selectRecall(merged_groups, { ...(config.recall ?? {}), queryTokens })
+            }
           }
         } catch (error) {
           log('lexical recall failed', error)
@@ -547,6 +647,8 @@ export function createRecall(deps) {
           chars: merged.text.length,
           tiers: merged.items.map((item) => item.tier),
           source: lexicalUsed ? (semanticUsed ? 'both' : 'lexical') : 'semantic',
+          sessionId: context.sessionId || '',
+          projectKey: context.projectKey || '',
           query,
           text: merged.text.slice(0, 4000),
           entries: merged.items.map((item, index) => ({
@@ -591,6 +693,9 @@ export function createRecall(deps) {
 
   function dispose() {
     injectedTurn.clear()
+    lexicalCache.rows = null
+    lexicalCache.at = 0
+    lexicalCache.client = null
   }
 
   return { handlePreStep, dispose, _timeoutMs: timeoutMs }

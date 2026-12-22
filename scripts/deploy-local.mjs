@@ -49,7 +49,10 @@ execFileSync(process.execPath, ['build.mjs'], {
 })
 execFileSync(process.execPath, ['scripts/check-client-id.mjs', '--package', staging], { cwd: ROOT, stdio: 'inherit' })
 
-const FILES = ['index.js', 'client.js', 'cordis.patch.yml', 'package.json', 'src', 'bridge', 'locale', 'icon.svg']
+const FILES = [
+  'index.js', 'client.js', 'cordis.patch.yml', 'package.json', 'src', 'bridge', 'locale', 'icon.svg', 'CHANGELOG.md',
+  'docs/DETAIL.zh.md', 'docs/DETAIL.en.md', 'docs/preview.zh.svg', 'docs/preview.en.svg',
+]
 for (const relative of FILES) {
   // Copy by replacing, not by rsync's mtime heuristic: a stale file here once
   // left index.js new and src/tiers.js old, so the plugin failed to import.

@@ -5,6 +5,10 @@ import { integrationDir, settingsPath } from './paths.js'
 export const DEFAULT_SETTINGS = Object.freeze({
   version: 1,
   enabled: true,
+  // Backend mode: 'auto' uses MemHub broker when DSH is paired with MemHub,
+  // otherwise runs the standalone local Hy-Memory engine; 'local' or 'memhub'
+  // forces one explicitly.
+  backend: { mode: 'auto' },
   mode: 'pro',
   language: 'auto',
   tiers: { personal: true, project: true, session: true },
@@ -18,7 +22,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   maintenance: { enabled: true, intervalHours: 24 },
   llm: { source: 'dsh', provider: '', model: '', baseURL: '', maxTokens: 4096, agentMaxTokens: 4096, outputTokenParameter: 'max_tokens', timeoutMs: 180000, disableReasoning: true },
   embedding: { mode: 'local' },
-  ui: { sessionPanel: true },
+  ui: { sessionPanel: true, pageSizes: { personal: 20, project: 20, session: 20 } },
   // idleStopMs 0 = keep the engine up. It used to stop after 30 minutes, and the
   // next memory call then failed with "sidecar is not running" while a cold start
   // (first run downloads a ~79 MB embedding model) ran in the background.

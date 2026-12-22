@@ -113,6 +113,9 @@ test('list reads the unified bridge stream and filters productivity items into t
   assert.equal(personal.items[0].tier, 'personal')
   assert.equal(personal.items[0].createdAt, 1_700_000_000_000)
   assert.equal(personal.items[0].updatedAt, 1_700_000_000_000)
+  const personalCall = client.calls.list.at(-1)
+  assert.equal(personalCall.scene, 'chat')
+  assert.deepEqual(personalCall.agent_ids, ['personal'])
 })
 
 test('counts tally the unified scan per tier', async () => {

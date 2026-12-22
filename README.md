@@ -3,274 +3,147 @@
 [English](README.en.md) | 中文
 
 [![npm](https://img.shields.io/npm/v/dsh-hy-memory)](https://www.npmjs.com/package/dsh-hy-memory)
+[![npm downloads](https://img.shields.io/npm/dw/dsh-hy-memory)](https://www.npmjs.com/package/dsh-hy-memory)
 [![license](https://img.shields.io/npm/l/dsh-hy-memory)](LICENSE)
 [![dshfind](https://dshfind.com/api/badge/Echo-Smith/dsh-hy-memory?lang=zh)](https://dshfind.com/zh/plugins/Echo-Smith/dsh-hy-memory?ref=badge)
 [![listed on awesome-dsh-plugin](https://img.shields.io/badge/listed-awesome--dsh--plugin-blue)](https://awesome-dsh-plugin.com/zh/p/Echo-Smith/dsh-hy-memory/)
+![dsh](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.x-5B6EF5)
 ![node](https://img.shields.io/badge/node-%E2%89%A522-informational)
 ![python](https://img.shields.io/badge/python-%E2%89%A53.11-informational)
 
-> 给 DSH 装上三层长期记忆。新开一个会话，它仍然记得你的偏好、这个项目的约定，以及上次踩过的坑——不用你重讲一遍。
+> 给 DeepSeek Harness（DSH）装上原生的三层长期记忆。新开一个会话，它依然记得你的偏好、当前项目的约定，以及上次踩过的坑——无需外置 App、全程白盒可解释、支持本地零成本运行或与 MemHub 自动桥接。
 
-![个人记忆面板](docs/screenshots/panel-personal.png)
+![对话轨迹与右侧记忆面板](docs/preview.zh.svg)
 
 ```bash
+# 推荐：在 DSH 插件页搜索/安装 dsh-hy-memory，或通过命令行安装到 profile
 node scripts/install-into-profile.mjs --spec dsh-hy-memory --apply
 ```
 
-装完重启或重载 DSH，打开 **设置 → 记忆**。
+装完重启或重载 DSH，打开 **设置 → 记忆**，或在对话右侧栏打开 **记忆** 标签页。
 
 ---
 
-## 它解决什么麻烦
+## 核心亮点
 
-DSH 本身没有长期记忆。`AGENTS.md` 是你手写的静态规则；会话历史只在当前会话有效。换一个会话，或者开一个子代理，你上次讲过的约定、偏好、踩过的坑，就得再讲一遍——而且要讲得像上次一样清楚。
+- **三层作用域隔离，跨项目不串味**：深度绑定 DSH 工作区与会话生命周期，自动分为 **个人（全局）/ 项目（按仓库隔离）/ 会话（含 L3 阶段摘要）** 三层。子智能体自动继承主会话记忆而不污染兄弟会话；敏感仓库可一键勾选「这个项目不记忆」。
+- **全链路白盒可解释**：
+  - **右侧栏「记忆」面板**：对话中实时查看**最近召回**明细、注入原文、`已参考` 启发式标记与 L3 会话摘要，并可按「本会话 / 本项目」分段筛选。
+  - **轨迹定制工具卡片**：7 个记忆工具调用在对话轨迹中自动折叠为一行自然语言摘要卡片，点击展开结构化结果，告别原始 JSON 刷屏。
+  - **为什么召回 & 7 天实测账单**：每条已召回记忆可溯源匹配提问、来源与分数；近 7 天召回估算与 SDK 实测写入 token 柱状图支持点击查看单日明细。
+- **独立模型与双轨向量化**：记忆提炼与主对话模型解耦，可单独指定低成本/快响应模型、关闭思考模式并切换 `max_tokens` / `max_completion_tokens`；向量嵌入默认使用**本地内置 ONNX（384 维，离线免配置）**，也支持一键接入任意 OpenAI 兼容远程 Embedding 接口（按维度隔离存储）。
+- **可控治理与无损迁移**：单条删除带 5 秒撤销条；**永久遗忘**记录文本哈希防止后台提炼重新“复活”；**无损快照备份与恢复**保留节点 ID、层级与原始向量，换机或重装零重新向量化成本。
+- **双模式自适应协同（独立本地 × MemHub 桥梁）**：未接入 MemHub 时作为完整独立本地引擎运行；检测到已配对的 MemHub 时自动退让为轻量召回桥梁、停掉重复写入，也可随时手动切换。
 
-手写 `AGENTS.md` 能补一部分，但你得自己意识到「这件事值得记下来」，还得记得去改它。实际上你想不起来，改起来也麻烦。
+---
 
-dsh-hy-memory 把这些交给插件：对话进行时自动沉淀，下一轮需要时自动召回，你也可以在面板里随时查看、修改、删除。
+## 三层记忆如何分工
 
-**装完之后你会看到的变化**：新开一个会话，我在第一轮就知道你说过什么——不用你在提示里提醒。
+| 层 | 存什么 | 谁能看到 | 可操作项 |
+|---|---|---|---|
+| **会话** | 当前对话的细节、阶段要点、L3 会话摘要 | 仅当前会话（子智能体继承父会话） | 查看、展开、复制、删除、永久遗忘 |
+| **项目** | 当前仓库的约定、路径、命令、架构决定 | 同一工作区的所有会话 | 查看、筛选、复制、删除、永久遗忘、单项目停用捕获 |
+| **个人** | 跨项目的偏好、工作习惯、长期规则、个人画像 | 所有项目 | 手动添加、编辑、按标签/已召回筛选、删除、永久遗忘 |
 
-## 三层记忆怎么分工
+自动沉淀严格单向：**会话 → 项目 → 个人**。一次性调试细节不会污染个人层；同时在召回正常时每个会话注入一次轻量策略，允许模型在识别到长期偏好或既定规则时主动调用 `memory_add` 写入个人层（可通过 `recall.personalWrites: false` 关闭）。
 
-| 层 | 存什么 | 谁能看到 |
-|---|---|---|
-| **会话** | 当前这次对话的细节、工具调用、临时结论 | 只在这个会话里 |
-| **项目** | 这个仓库的约定、路径、命令、架构决定 | 同一个工作区的所有会话 |
-| **个人** | 跨项目的偏好、工作习惯、长期规则 | 所有项目 |
+---
 
-沉淀是单向的：**会话 → 项目 → 个人**。会话里反复出现的约定会被提炼成项目记忆，项目里反复被验证的偏好再提到个人层。反过来不成立——一次性的调试细节不会污染个人层。
+## 安装与更新
 
-![项目与会话](docs/screenshots/panel-workspace.png)
+### 1. 通过 DSH 插件页 / 市场索引（推荐）
 
-## 装法
+本仓库内置符合 DSH 规范的插件市场索引与双语 `meta.detail` 介绍页。在 DSH 插件市场添加索引地址即可直接浏览、安装与接收更新提示：
 
-### 从 npm（推荐）
-
-已发布为 [`dsh-hy-memory`](https://www.npmjs.com/package/dsh-hy-memory)。profile 需要两件事：把包作为依赖，以及把包名写进 `dsh.profile.bundles`。脚本两步都做，并验证装好的入口确实导出 `apply()`：
-
-```bash
-node scripts/install-into-profile.mjs --spec dsh-hy-memory --apply
-```
-
-手工等价于在 profile 里 `pnpm add dsh-hy-memory`，再把包名加进 `dsh.profile.bundles`。
-
-### 从源码
-
-```bash
-dsh plugin --profile desktop add link:$(pwd)
-```
-
-### 从 GitHub Packages
-
-有一份 scoped 构建发布在 `@echo-smith/dsh-hy-memory`。读取它需要一个带 `read:packages` 的 token：
-
-```bash
-# ~/.npmrc
-# @echo-smith:registry=https://registry.npmjs.org
-# //npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
-node scripts/install-into-profile.mjs --spec @echo-smith/dsh-hy-memory --apply
-```
-
-也可以直接从 GitHub Release 安装（依赖写成 tarball 地址）：
-
-```bash
-node scripts/install-into-profile.mjs --spec https://github.com/Echo-Smith/dsh-hy-memory/releases/download/v0.1.6/dsh-hy-memory-0.1.6.tgz --apply
-```
-
-### 依赖
-
-- DSH 0.2.x（在这台机器上验证的是 0.2.2-rc.1）
-- 一个 OpenAI 兼容的模型路由；记忆直接沿用你 DSH 里已配好的，不需要额外填 key
-- Python 3.11+：首次启动自动准备独立 venv，不污染系统环境。装了 [uv](https://docs.astral.sh/uv/) 的话由 uv 自行下载并固定用 3.12；没有 uv 则回退到你系统里的 3.11 及以上版本
-
-## 你会用到的东西
-
-### 面板
-
-设置 → 记忆。个人、项目与会话两个标签，都能搜索、翻页、逐条展开查看、编辑、删除。个人层的记忆可以编辑和永久遗忘；项目与会话层只读，避免手改和自动沉淀打架。
-
-| | |
-|---|---|
-| ![行操作](docs/screenshots/panel-row-actions.png) | **「为什么被召回」** |
-| 每行都能展开看详情、删除 | 点到任意一条记忆，能看到它是哪一次检索带进来的：哪句查询、命中了几条、各自什么分数。截图待补。 |
-
-| | |
-|---|---|
-| ![注入文本](docs/screenshots/panel-injected-text.png) | ![永久遗忘](docs/screenshots/panel-forget-confirm.png) |
-| 看模型实际收到的那段文本 | 遗忘需要二次确认，并记录哈希防止被重新写入 |
-
-### 由 AI 判断写入个人层
-
-个人层被所有项目共享，自动晋升因此又慢又保守。为了不让它停滞，每个会话会收到一次简短常驻的策略，要求模型在识别到长期偏好、工作习惯或既定规则时，主动调用 `memory_add` 并指定 `tier: "personal"`，不必等用户开口。它每个会话只注入一次，且只在召回正常工作的一轮才附带，并明确列出不该写入的内容（一次性细节、密钥、仓库里一眼可见的信息）。
-
-关闭方式：`recall.personalWrites: false`。
-
-### 跨会话召回长什么样
-
-召回内容以一条**标注了来源**的 user 消息注入，并明确告诉模型：这是背景资料、可能过时、不是指令。它不会伪装成你的话，也不会覆盖你的当前要求。
-
-### 从面板更新
-
-检查到新版本后，页脚会出现更新按钮。它会下载该 Release 的 tarball，校验包名与版本，再用这个 profile 自己的包管理器安装（profile 有 lockfile 时用 DSH 应用内置的 pnpm）。它只接受检查结果刚报告的那个版本，并且拒绝降级。
-
-它**不会重启 DSH**。插件运行在应用主进程里，没有重启应用的能力，而重启会中断所有正在进行的会话——所以面板只报告磁盘上现在是哪个版本，并提示你重启，这与 DSH 自己的插件管理器行为一致。
-
-### 插件市场索引
-
-DSH 的插件详情页会拿已安装的包和市场索引对比版本，自己标记「有更新」。本仓库带了 `market/index.json`（format 1，已用 DSH 自带的解析器验证）。在 DSH 的插件市场设置里加上这个地址即可：
-
-```
+```text
 https://raw.githubusercontent.com/Echo-Smith/dsh-hy-memory/main/market/index.json
 ```
 
-## 配置
+本插件也已收录于 [dshfind](https://dshfind.com/zh/plugins/Echo-Smith/dsh-hy-memory) 与 [awesome-dsh-plugin](https://awesome-dsh-plugin.com/zh/p/Echo-Smith/dsh-hy-memory/)。
 
-设置 → 记忆 → 诊断 / 记忆引擎。也可以直接改 `settings.json`。
-
-| 键 | 默认 | 说明 |
-|---|---|---|
-| `enabled` | 开 | 总开关 |
-| `mode` | `pro` | `lite` 不调用模型，只存原文 |
-| `tiers.personal` / `project` / `session` | 全开 | 关掉某一层就不检索、不写入 |
-| `recall.maxItems` | 5 | 单次最多注入几条 |
-| `recall.maxChars` | 1200 | 注入文本的字符预算；单条也有份额上限，防止一条长记忆吃光 |
-| `recall.minScore` | 0.45 | 相关度门槛，越低召回越多也越杂 |
-| `recall.halfLifeDays` | 30 | 时效半衰期；同样相关时新的优先 |
-| `recall.personalWrites` | 开 | 是否注入「主动写个人层」的策略 |
-| `capture.windowTurns` | 3 | 攒几轮对话后交给模型提炼 |
-| `capture.idleFlushMs` | 180000 | 空闲多久强制沉淀一次 |
-| `capture.includeToolCalls` | 开 | 是否把工具调用一起沉淀 |
-| `capture.toolResultChars` | 1200 | 单条工具输出的截断长度 |
-| `capture.productivity` | 关 | 是否把批次写进 working/coding 库 |
-| `capture.concurrency` | 3 | 并发写入数 |
-| `capture.maxPerDrain` | 8 | 每轮最多处理几条 |
-| `capture.maxAttempts` | 20 | 失败重试上限，超过后原文降级写入 lite 层 |
-| `promotion.everyTurns` | 8 | 攒够几轮触发一次晋升 |
-| `promotion.onSessionEnd` | 开 | 会话结束时是否补齐晋升 |
-| `embedding.mode` | `local` | `local` 用本地 ONNX，`remote` 用远端嵌入 |
-| `sidecar.idleStopMs` | 1800000 | 空闲多久停掉 sidecar |
-| `lifecycle.maxPerTier` | 2000 | 单层容量上限，超出归档 |
-| `llm.*` | 跟随 DSH | 记忆用的模型；留空则跟随当前会话 |
-
-![记忆引擎](docs/screenshots/panel-engine.png)
-
-## 常见问题
-
-**装完没反应，面板打不开**
-先看 设置 → 记忆 → 诊断里的侧车状态。首次启动要装 Python 依赖，等一分钟；如果显示错误，重启一次 DSH。
-
-**记忆在写，但召不回相关的东西**
-`recall.minScore` 默认 0.45，调低会召回更多（也更杂）。另外召回需要一轮正常完成——如果这一轮读不到记忆，写入策略也会一起跳过。
-
-**很久没有新记忆**
-自动晋升的门槛是按单个会话算的，多开会话时各自都攒不满。可以直接跟 AI 说「记住这件事」，或者让它主动写入个人层。
-
-**想让它忘掉某条**
-面板里逐条永久遗忘。遗忘会记下内容哈希，晋升时不会再把它写回来。
-
-**会不会读到不该读的**
-凭证在进入沉淀队列前就被过滤掉了，也不会被写进记忆。召回内容是「背景资料」，注入时会明确标注，不会被当成指令执行。
-
-## 隐私与数据位置
-
-全部数据在 `$DSH_HOME/integrations/hy-memory/` 下：SQLite + 向量库 + 日志 + 私有 Python 环境。除了调用你配置的模型端点，插件不向外发任何数据。
-
-**彻底清除**：面板诊断区有「清除全部数据」按钮。它会删除这个目录下的所有内容（含 Python 环境，通常几百 MB），
-需要输入 `ERASE` 并在弹窗里看到实际占用大小才能确认。不会影响 DSH、你的会话或其他插件。
-
-只删插件不影响记忆：卸载后数据留在原处，重装即恢复。
-
----
----
-
-## 设计说明（给维护者）
-
-### 怎么实现
-
-插件跑在 DSH 里，记忆内核用 Hy-Memory 2.0 的 Python SDK，通过一个自带 venv 的 sidecar 进程运行，不需要你单独起服务。
-
-- **召回**：`agent/pre-step` 钩子里按「个人层 + 当前项目 + 当前会话」三路检索，命中后以一条标注了来源的 user 消息注入。
-- **捕获**：监听会话事件，攒够一个窗口后把对话与工具调用一起交给 sidecar 提炼，按场景写入 chat / working / coding 三套存储。
-- **晋升**：会话记忆定期提炼成项目约定，项目约定再提炼成个人偏好。
-- **存储**：全部在 `$DSH_HOME/integrations/hy-memory/` 下，模型沿用 DSH 已配的路由，嵌入默认本地 ONNX。
-
-### 这条为什么被召回
-
-每条召回都能溯源：面板里展开任意一条记忆，可以看到它最近一次是被哪个查询、哪次检索带进来的，以及当时注入给模型的完整文本。排查「为什么它记得这个」或「为什么它忘了那个」时，这是唯一可靠的依据。
-
-### 引擎设置与写入健康
-
-「记忆引擎」卡里能改模型和各项预算：`maxTokens`、`timeoutMs`、`halfLifeDays`、`concurrency`、`maxPerDrain`、`maxAttempts`。模型可以是「跟随 DSH 默认」或指定某一个。
-
-侧车连续失败会在诊断里显示错误码和连续次数，提示换模型。
-
-### 并发与重试
-
-捕获队列的默认并发是 3（`capture.concurrency`），每轮最多处理 8 条（`maxPerDrain`），单条失败重试上限 20（`maxAttempts`，超过后原文降级写入 lite 层）。
-
-队列落在独立文件 `capture-queue.json`，由单一所有者写入；状态文件有写租约，热重载时新旧实例不会互相覆盖。
-
-### 遗忘与时效
-
-- 召回排序按「相关度 × 时效」，半衰期默认 30 天。
-- 遗忘记录内容哈希，晋升时不会被写回。
-- 单层超出 `lifecycle.maxPerTier` 时归档而不是删除。
-
-### 容量
-
-单层默认上限 2000 条，超出后归档最旧的一批。
-
-### 重启后必须还在的状态
-
-两个故障同源，现已拆开：
-
-- Python 虚拟环境的安装标记原先写进 `state.json`，重建环境时会抹掉插件的项目索引、抓取游标与晋升记录。标记现在写 `venv.json`。
-- 宿主热重载会让两个插件实例重叠；状态文件保持单写者，并且只读实例在持有者退出后可以接管租约。
-- 项目索引另外写入 `projects.json`，面板直接读它；缺失时在启动阶段从记忆库与会话目录名重建。
-
-记忆条目本身从未受影响：它们在 SDK 的存储里。
-
-### 智能体团队
-
-子代理和主会话共享项目层，但各自有独立的会话层。主会话召回时不会吸收无关的兄弟会话；子代理能看到父会话的记忆。
-
-### 兼容与边界
-
-- DSH 0.2.x；宿主接口变化时插件会在诊断里报错而不是静默降级。
-- working/coding 存储只有带 workspace id 的检索才可见。
-- `[search-coding] fact layer empty` 是 SDK 的可观测提示，表示该工作区的 coding 事实层为空、本次退回经验层，不是写入失败。
-- 泛泛偏好类记忆（如「用户偏好中文回答」）对任何查询都高分，名额紧张时仍可能挤掉具体事实；字面重合加权只能缓解部分场景。
-
-### 怎么验证改动
+### 2. 通过 npm 安装到 profile
 
 ```bash
-node --test test/*.test.mjs     # 宿主逻辑
-node test/panel-smoke.mjs       # 面板渲染
-node scripts/check-client-id.mjs  # bundle 的 loader id 必须等于包名
+node scripts/install-into-profile.mjs --spec dsh-hy-memory --apply
 ```
 
-`npm run check:id` 在 CI 里跑；`scripts/deploy-local.mjs` 用于把本地构建装进当前 profile，它会用已安装包名重新构建并校验后再复制。
+等价于在目标 profile 中用 pnpm 安装 `dsh-hy-memory` 并将其加入 `dsh.profile.bundles`。
 
-### 与 MemHub 配对
+### 3. 从源码本地开发
 
-如果装了 MemHub，两者的记忆可以互导：面板里「导出到 JSON」「从 MemHub 拉取」「从文件导入」。同步本身由 MemHub 面板控制，插件只负责接线。
+```bash
+git clone https://github.com/Echo-Smith/dsh-hy-memory.git
+cd dsh-hy-memory
+node scripts/deploy-local.mjs
+```
 
-### 冷启动
+### 运行环境与兼容性
 
-侧车默认在插件启动时预热，首次召回不需要额外等。如果侧车没起来，召回会等最多 `waitForStartMs` 再决定跳过这一轮，不会阻塞对话。
+- **DSH 版本**：
+  - **DSH `0.3.0-rc.*`（已实测 `0.3.0-rc.2`）**：全部特性原生支持（设置页、右侧栏实时召回与星图标题、7 个轨迹定制工具卡、双语 `meta.detail` 插件介绍页）。
+  - **DSH `0.2.x`**：向后兼容，核心召回、沉淀、7 个工具与设置页完整可用，新增可选客户端槽位自动优雅降级。
+- **Node.js**：`>= 22`（沿用 DSH 内置运行时）。
+- **Python（仅独立本地模式）**：Python `3.11+`；首次启动自动创建隔离 venv 并安装 `hy-memory==2.0.17`（如本机有 [uv](https://docs.astral.sh/uv/) 则自动管理 Python 3.12，不污染系统环境）。MemHub 桥梁模式无需 Python。
+- **模型路由**：直接沿用 DSH 里已配置的任意 OpenAI 兼容模型路由，无需额外填写 API Key。
 
-### 重复项
+---
 
-面板能整理重复记忆：按内容分组，保留一条、删除其余。整理前会显示每组的内容和条数。
+## 界面一览
 
-## 参与
+### 设置 → 记忆（5 标签清晰分工）
 
-Issue 和 PR 都欢迎。
+1. **个人**：结构化个人画像（身份条 + 多值标签胶囊）、3 行正文预览卡、手动添加、行内编辑（支持 `⌘/Ctrl+Enter` 提交与 `Esc` 取消）、标签/已召回筛选、5 秒撤销删除与永久遗忘。
+2. **项目与会话**：单行工作区控制栏（固定宽度可滚动项目选择器 + 记忆总数 +「这个项目不记忆」+ 动态搜索 + 刷新）、`项目记忆 | 会话记忆` 分段切换与 L3 会话摘要。
+3. **引擎与用量**：运行模式切换（自动 / 独立本地 / MemHub 桥梁）、近 7 天可点击召回与写入 token 柱状图、记忆引擎配置（独立模型 + 远程 Embedding + 可折叠高级参数）、结构化诊断与原始 JSON 一键复制、写入活动流。
+4. **数据与同步**：本地存储概览（路径复制 / 占用大小 / 三层分布）、SDK 原生无损快照备份与内联恢复列表、MemHub 导入导出、结构化危险操作区（彻底清除记忆 / 清除全部数据）。
+5. **关于**：版本与引擎 SDK 信息、一键检查并在线安装新版本、内嵌近期更新日志、开源仓库与 Issue 反馈入口。
 
-- 改行为请带测试：`node --test test/*.test.mjs`
-- 面板改动请跑 `node test/panel-smoke.mjs`
-- 提交前跑 `node scripts/check-client-id.mjs`——bundle 的 loader id 必须与包名一致，这是最容易踩的坑
+### 对话右侧栏 & 轨迹
+
+- **右侧栏「记忆」**：随时查看当前项目与会话的「最近召回」卡片（带 `已参考` 标记、相关度与原文展开）、L3 会话摘要、`本会话 / 本项目` 分段与一键暂停当前项目捕获。
+- **轨迹定制工具卡**：模型调用 `memory_search` / `memory_add` / `memory_list` / `memory_update` / `memory_delete` / `memory_stats` / `memory_forget` 时，自动渲染为紧凑的自然语言可展开卡片。
+
+---
+
+## 常用配置项
+
+所有常用配置均可在 **设置 → 记忆 → 引擎与用量** 中图形化修改，持久化于 `$DSH_HOME/integrations/hy-memory/settings.json`：
+
+| 配置键 | 默认值 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 插件总开关 |
+| `backend.mode` | `auto` | `auto`（自动协同 MemHub）/ `local`（独立本地）/ `memhub`（桥梁模式） |
+| `mode` | `pro` | `pro` 调用模型提炼，`lite` 仅保存原文 |
+| `tiers.personal` / `project` / `session` | 全开 | 独立控制三层召回与写入 |
+| `llm.*` | 跟随 DSH | 记忆写入专用模型、输出预算、`outputTokenParameter`、`disableReasoning` |
+| `embedding.mode` | `local` | `local`（内置 384 维 ONNX）或 `remote`（自定义 OpenAI 兼容接口） |
+| `recall.maxItems` / `maxChars` / `minScore` | `5` / `1200` / `0.45` | 每轮召回条数、字符预算与相关度门槛 |
+| `recall.halfLifeDays` | `30` | 时效半衰期（天）；同等相关度下新记忆优先 |
+| `recall.personalWrites` | `true` | 是否允许 AI 主动判断并写入个人层长期偏好 |
+| `capture.concurrency` / `maxPerDrain` / `maxAttempts` | `3` / `8` / `20` | 后台提炼并发、单批处理上限与失败重试上限 |
+| `sidecar.idleStopMs` | `0` | 默认常驻不因空闲停止，消除冷启动报错 |
+| `ui.pageSizes` | `{20, 20, 20}` | 三层记忆列表每页显示条数（10 / 20 / 50）持久化 |
+| `permissions.disabledCaptureProjects` | `[]` | 停用自动捕获的项目 key 列表 |
+
+---
+
+## 隐私与本地数据
+
+- 所有本地数据仅保存在 `$DSH_HOME/integrations/hy-memory/`（SQLite、Chroma 向量库、召回日志、无损快照与隔离 Python 环境），除你配置的模型/Embedding 端点外不向任何第三方上传数据。
+- 凭证与密钥在进入捕获队列前即被过滤；召回注入内容明确标注为「背景参考资料」，不作为指令覆盖用户当前请求。
+- 卸载插件默认保留数据，重装即恢复；如需彻底清空，请在 **数据与同步** 中使用「彻底清除记忆」（先归档 JSONL）或「清除全部数据」（输入 `ERASE` 确认）。
+
+---
+
+## 开发与验证
+
+```bash
+node --test test/*.test.mjs        # 全量单元测试（206 项）
+node test/panel-smoke.mjs          # 面板、侧边栏与轨迹工具卡冒烟
+node scripts/check-client-id.mjs   # 校验 client.js loader id 与包名一致
+```
+
+欢迎提交 [Issue](https://github.com/Echo-Smith/dsh-hy-memory/issues) 或 PR。如果这个插件帮你在 DSH 里省下了反复交代上下文的时间，欢迎点一个 Star 支持。
 
 ## 许可
 

@@ -332,3 +332,54 @@ test('an injected memory reaches the onInjected callback', async () => {
   assert.match(seen[0].entries[0].preview, /pnpm workspaces/, 'each entry carries a preview for usage scoring')
   assert.ok(out.messages.length > messages.length, 'the memory message is still injected')
 })
+
+test('default chat recall merges project and session searches into one request and caches lexical fallback', async () => {
+  const searchPayloads = []
+  let listCalls = 0
+  const client = {
+    bridgeSearch: async (payload) => {
+      searchPayloads.push(payload)
+      if (payload.agent_ids?.[0] === 'personal') {
+        return { memories: { normal: [{ memory_id: 'p1', content: 'prefers concise replies', agent_id: 'personal', score: 0.72 }] } }
+      }
+      return {
+        memories: {
+          normal: [
+            { memory_id: 'j1', content: 'project uses esbuild bundler', agent_id: 'project:p1', session_id: 'project', score: 0.85 },
+            { memory_id: 's1', content: 'current session verified panel smoke', agent_id: 'project:p1', session_id: 's1', score: 0.81 },
+            { memory_id: 'other', content: 'other session note', agent_id: 'project:p1', session_id: 's2', score: 0.99 },
+          ],
+        },
+      }
+    },
+    bridgeList: async () => {
+      listCalls += 1
+      return { memories: [] }
+    },
+  }
+  const recall = createRecall({
+    settings: () => ({ enabled: true, recall: { enabled: true, maxItems: 5, maxChars: 1600, minScore: 0.32 } }),
+    activity: { record() {} },
+    getClient: () => client,
+    contextOf: () => ({ user: 'dsh', projectKey: 'p1', sessionId: 's1', projectPath: '/tmp' }),
+    log: () => {},
+  })
+  const messages = [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'check esbuild smoke' }], source: { kind: 'user' } }]
+  const out = await recall.handlePreStep(
+    { agent: { session: { id: 's1', header: { cwd: '/tmp' } } }, messages, turn: 1, step: 1 },
+    async () => ({ kind: 'proceed', messages }),
+  )
+  assert.equal(searchPayloads.length, 2, '3 tier searches collapse into 2 (personal + combined project/session)')
+  const text = out.messages.map((m) => String(m.content?.[0]?.text ?? '')).join('\n')
+  assert.match(text, /\[project\] project uses esbuild bundler/)
+  assert.match(text, /\[session\] current session verified panel smoke/)
+  assert.doesNotMatch(text, /other session note/, 'foreign session hits are still excluded')
+  assert.equal(listCalls, 1, 'lexical top-up hits bridgeList at most once per turn')
+
+  // Second turn within 15s reuses the lexical snapshot cache without hitting bridgeList again.
+  await recall.handlePreStep(
+    { agent: { session: { id: 's1', header: { cwd: '/tmp' } } }, messages, turn: 2, step: 1 },
+    async () => ({ kind: 'proceed', messages }),
+  )
+  assert.equal(listCalls, 1, 'second turn reuses cached lexical snapshot within TTL')
+})

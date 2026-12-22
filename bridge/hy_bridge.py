@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 import traceback
+from collections import OrderedDict
 
 LOCAL_MODEL_DIMS = 384
+EMBED_CACHE_SIZE = 64
 
 
 class LocalOnnxEmbedding:
@@ -25,6 +28,8 @@ class LocalOnnxEmbedding:
         from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 
         self._fn = ONNXMiniLM_L6_V2()
+        self._lock = threading.Lock()
+        self._cache: OrderedDict[str, list[float]] = OrderedDict()
 
     def get_embedding_dims(self) -> int:
         return LOCAL_MODEL_DIMS
@@ -34,20 +39,41 @@ class LocalOnnxEmbedding:
     def _plain(self, rows):
         return [[float(value) for value in row] for row in rows]
 
+    def _embed_one(self, text: str, use_cache: bool = True) -> list[float]:
+        if use_cache:
+            with self._lock:
+                hit = self._cache.get(text)
+                if hit is not None:
+                    self._cache.move_to_end(text)
+                    return hit
+        vec = self._plain(self._fn([text]))[0]
+        if use_cache:
+            with self._lock:
+                self._cache[text] = vec
+                self._cache.move_to_end(text)
+                while len(self._cache) > EMBED_CACHE_SIZE:
+                    self._cache.popitem(last=False)
+        return vec
+
     async def embed(self, text: str, use_cache: bool = True):
-        return self._plain(self._fn([text]))[0]
+        return self._embed_one(text, use_cache=use_cache)
 
     async def embed_with_meta(self, text: str, use_cache: bool = True):
-        return self._plain(self._fn([text]))[0], {"embedder": "local-onnx-minilm"}
+        return self._embed_one(text, use_cache=use_cache), {"embedder": "local-onnx-minilm"}
 
     async def embed_batch(self, texts, use_cache: bool = True):
-        return self._plain(self._fn(list(texts)))
+        items = list(texts)
+        if not items:
+            return []
+        if len(items) == 1:
+            return [self._embed_one(items[0], use_cache=use_cache)]
+        return self._plain(self._fn(items))
 
     async def embed_queued(self, text: str, use_cache: bool = True):
-        return self._plain(self._fn([text]))[0]
+        return self._embed_one(text, use_cache=use_cache)
 
     async def embed_queued_with_meta(self, text: str, use_cache: bool = True):
-        return self._plain(self._fn([text]))[0], {"embedder": "local-onnx-minilm"}
+        return self._embed_one(text, use_cache=use_cache), {"embedder": "local-onnx-minilm"}
 
 
 _lite_client = None
@@ -253,10 +279,13 @@ def install_bridge_routes() -> None:
         if body.get("min_score") is not None:
             kwargs["min_score"] = float(body["min_score"])
         result = client.search(query, **kwargs)
-        try:
-            result = _enrich_sessions(client, body, result)
-        except Exception:
-            pass
+        # Personal tier never filters by session_id; skipping session-map
+        # enrichment avoids a 500-row list scan on personal-only searches.
+        if kwargs.get("agent_ids") != ["personal"]:
+            try:
+                result = _enrich_sessions(client, body, result)
+            except Exception:
+                pass
         return result
 
     def _complete(body):

@@ -38,7 +38,7 @@ __export(index_exports, {
   inject: () => inject
 });
 module.exports = __toCommonJS(index_exports);
-var React4 = __toESM(require("react"), 1);
+var React5 = __toESM(require("react"), 1);
 
 // client-src/api.js
 var BASE = "/api/hy-memory";
@@ -145,6 +145,7 @@ var api = {
   loadStatus,
   readStatus,
   list: (params) => request("list", params),
+  add: (payload) => request("add", payload),
   update: (payload) => request("update", payload),
   delete: (payload) => request("delete", payload),
   // Forget: delete the memory AND record its text so promotion cannot bring it back.
@@ -165,7 +166,8 @@ var api = {
   // Which memories appear in the recall log at all, and the text injected at one
   // recall timestamp (used by the activity feed).
   explained: () => request("explained"),
-  injected: (at) => request("injected", { at }),
+  injected: (arg) => request("injected", typeof arg === "object" && arg !== null ? arg : { at: arg }),
+  narratives: () => request("narratives", {}),
   // Duplicate cleanup: scan groups, then merge one group per call.
   duplicates: (tier) => request("duplicates", typeof tier === "string" && tier !== "" ? { tier } : {}),
   merge: (payload) => request("merge", payload),
@@ -175,7 +177,12 @@ var api = {
   getSettings: () => request("settings/get"),
   loadSettings,
   readSettings,
-  setSettings: (patch) => request("settings/set", { patch }),
+  setSettings: (patch) => request("settings/set", { patch }).then((data) => {
+    if (data?.settings && typeof data.settings === "object") {
+      settingsPromise = Promise.resolve(data.settings);
+    }
+    return data;
+  }),
   // Workspace and session pickers: `projects` lists the projects the plugin
   // already knows, `sessions` the sessions that hold session-tier memories in
   // one project. Both are read-only views (docs/CONTRACT.md panel routes).
@@ -200,34 +207,47 @@ var api = {
 var zh_default = {
   meta: {
     title: "记忆",
-    description: "Hy-Memory 双层认知记忆：个人、项目、会话三层记忆，自动召回与沉淀，并在设置中管理与查看。"
+    description: "为 DSH 增加个人、项目、会话三层长期记忆：提问前自动召回相关上下文，对话后后台沉淀偏好与决定，并在设置页与右侧栏中随时查看与整理。",
+    detail: "docs/DETAIL.zh.md"
   },
   "nav.label": "记忆",
   "section.title": "记忆管理",
   "section.subtitle": "查看与整理个人、项目、会话三层记忆。召回与沉淀由 Hy-Memory 自动完成。",
+  "section.subtitleBridge": "当前通过 MemHub 桥梁自动召回记忆，沉淀与管理由 MemHub 托管。",
   "tabs.label": "记忆层级",
   "tabs.personal": "个人",
   "tabs.project": "项目",
   "tabs.session": "会话",
   "counts.item": "{label} {n}",
   "counts.total": "共 {n} 条",
-  "search.placeholder": "搜索记忆文件…",
+  "search.placeholder": "搜索记忆…",
+  "search.placeholderPersonal": "搜索个人记忆…",
+  "search.placeholderProject": "搜索项目记忆…",
+  "search.placeholderSession": "搜索会话记忆…",
+  "header.paused": "已暂停",
+  "workspace.viewLabel": "工作区视图",
   "common.close": "关闭",
   "common.retry": "重试",
   "common.refresh": "刷新",
+  "common.refreshing": "刷新中…",
+  "common.refreshed": "已刷新",
   "common.loading": "正在加载…",
   "common.details": "详细信息",
   "common.hideDetails": "收起详情",
-  "banner.notReady.title": "Hy-Memory 侧车尚未就绪",
-  "banner.notReady.body": "侧车状态：{state}。记忆的召回与沉淀在启动后恢复。",
+  "banner.notReady.title": "本地记忆服务尚未启动",
+  "banner.notReady.body": "当前状态：{state}。启动后将自动恢复记忆召回与沉淀。",
+  "banner.startingTitle": "正在启动本地记忆服务…",
+  "banner.startingBody": "正在拉起记忆引擎与本地向量库，稍候自动就绪。",
+  "banner.errorTitle": "本地记忆服务异常",
   "banner.upgrading.title": "正在升级 Hy-Memory 引擎 SDK",
   "banner.upgrading.body": "正在就地更新到 hy-memory {target}，完成后会自动恢复记忆服务。",
   "banner.lastError": "最近错误：{message}",
   "banner.error": "无法读取记忆状态：{message}",
-  "banner.start": "启动侧车",
+  "banner.start": "立即启动",
+  "banner.restart": "重新启动",
   "banner.starting": "正在启动…",
   "diag.title": "诊断",
-  "diag.sidecar": "侧车",
+  "diag.sidecar": "记忆服务",
   "diag.model": "模型",
   "diag.embedding": "向量化",
   "diag.mode": "模式",
@@ -269,6 +289,7 @@ var zh_default = {
   "memhub.error.memhub_not_detected": "没有找到 MemHub 的记忆库；请先安装并运行一次 MemHub。",
   "memhub.error.generic": "操作失败：{message}",
   "state.ready": "就绪",
+  "state.idle": "待启动",
   "state.starting": "启动中",
   "state.installing": "安装环境中",
   "state.upgrading": "升级引擎 SDK 中",
@@ -312,7 +333,7 @@ var zh_default = {
   "activity.kind.delete": "删除",
   "activity.kind.update": "更新",
   "activity.kind.error": "错误",
-  "activity.kind.sidecar": "侧车",
+  "activity.kind.sidecar": "记忆服务",
   "activity.tier.personal": "个人",
   "activity.tier.project": "项目",
   "activity.tier.session": "会话",
@@ -427,8 +448,11 @@ var zh_default = {
   "engine.concurrency": "并发写入",
   "engine.maxPerDrain": "每轮最多处理",
   "engine.disableReasoning": "关闭模型思考模式",
-  "engine.save": "保存",
+  "engine.save": "保存引擎配置",
+  "engine.advanced": "高级参数 ▸",
+  "engine.hideAdvanced": "收起高级参数 ▾",
   "engine.saving": "保存中…",
+  "engine.savedBtn": "已保存",
   "engine.saved": "已保存，下一轮生效",
   "engine.failed": "保存失败：{message}",
   "engine.hint": "思考模式会吃掉输出预算，导致写入返回空文本。",
@@ -482,6 +506,9 @@ var zh_default = {
   "usage.daysRecalls": "近 7 天召回 tokens",
   "usage.daysWrites": "近 7 天写入 tokens",
   "tabs.engine": "引擎与用量",
+  "tabs.data": "数据与同步",
+  "tabs.about": "关于",
+  "tabs.bridge": "MemHub 桥梁",
   "diag.engineTotal": "引擎记忆总数",
   "diag.engineScene": "引擎 · {scene}",
   "diag.engineRequests": "引擎请求（近 1 小时）",
@@ -517,8 +544,22 @@ var zh_default = {
   "diag.sdkRetryUpgrade": "重试升级",
   "engine.outputTokenParam": "输出上限参数",
   "engine.outputTokenHint": "默认使用 max_tokens；仅当所选模型或网关报错不接受 max_tokens（如部分 OpenAI 推理模型）时切换为 max_completion_tokens。",
+  "engine.embeddingTitle": "向量嵌入（Embedding）",
+  "engine.embeddingMode": "嵌入方式",
+  "engine.embeddingLocal": "本地内置 ONNX（MiniLM · 384 维，免配置）",
+  "engine.embeddingRemote": "远程 OpenAI 兼容 Embedding 接口",
+  "engine.embeddingSummaryLocal": "本地向量 384 维",
+  "engine.embeddingSummaryRemote": "远程向量 · {model} ({dims} 维)",
+  "engine.embeddingBaseURL": "Embedding Base URL",
+  "engine.embeddingModel": "Embedding 模型名",
+  "engine.embeddingApiKey": "API Key",
+  "engine.embeddingApiKeyKept": "已保存，留空保持不变",
+  "engine.embeddingDims": "向量维度",
+  "engine.embeddingDimsHint": "本地 ONNX 固定 384 维，远程模型常见为 1024 / 1536 维。切换维度会隔离到对应维度的新向量集合（不破坏旧库）；如需把旧记忆迁入新维度，请先在「数据与同步」做一次无损备份，保存后记忆服务会自动重启生效。",
+  "engine.embeddingRequired": "请填写远程 Embedding 的 Base URL 和模型名。",
   "snapshot.export": "无损备份",
   "snapshot.exporting": "备份中…",
+  "snapshot.exportedBtn": "已备份",
   "snapshot.exported": "已无损备份 {n} 条记忆（{size}）至 {path}",
   "snapshot.copyPath": "复制路径",
   "snapshot.import": "从备份恢复",
@@ -537,41 +578,189 @@ var zh_default = {
   "snapshot.error.notEmpty": "当前记忆库非空：请先清除或勾选「允许向非空记忆库合并写入」",
   "snapshot.error.missing": "找不到该备份文件，请检查路径",
   "snapshot.error.embeddingMismatch": "备份向量维度与当前嵌入模型不一致",
-  "snapshot.error.userMismatch": "备份所属用户与当前配置不一致"
+  "snapshot.error.userMismatch": "备份所属用户与当前配置不一致",
+  "backend.title": "运行模式",
+  "backend.mode.auto": "自动（推荐）",
+  "backend.mode.local": "独立本地",
+  "backend.mode.memhub": "MemHub 桥梁",
+  "backend.active.local": "独立本地引擎",
+  "backend.active.memhub": "MemHub 桥梁模式",
+  "backend.switched": "✓ 已切换",
+  "backend.desc.local": "当前运行插件内置的独立三层记忆引擎（本地 SQLite + Chroma + ONNX），不依赖 MemHub。",
+  "backend.desc.memhub": "已作为 MemHub 桥梁运行：本地记忆服务已停用，自动沉淀已让渡给 MemHub，本插件仅负责每轮自动召回注入；主动工具由官方 MemHub MCP 提供，记忆浏览与编辑请打开 MemHub App。",
+  "bridge.banner.title": "MemHub 桥梁暂未就绪",
+  "bridge.banner.offlineBody": "当前处于 MemHub 桥梁模式，但未检测到运行中的 MemHub Broker。为避免分裂为两套记忆库，本插件不会自动切回本地写入；请启动 MemHub App，或手动切换为「独立本地」模式。",
+  "bridge.banner.authBody": "已检测到 MemHub，但尚未完成宿主授权或凭证不可用。请在 MemHub 中重新配对 DeepSeek Harness，或切换为「独立本地」模式。",
+  "bridge.recheck": "重新检测",
+  "bridge.rechecking": "检测中…",
+  "bridge.recheckedBtn": "已检测",
+  "bridge.recheckedOk": "已于 {time} 刷新 · Broker 仍在运行{port}",
+  "bridge.recheckedOffline": "已于 {time} 刷新 · 未检测到运行中的 Broker",
+  "bridge.recheckedError": "检测失败：{message}",
+  "bridge.switchLocal": "切换为独立本地",
+  "bridge.broker": "MemHub Broker",
+  "bridge.offline": "未连接",
+  "bridge.granted": "已授权能力",
+  "bridge.scope": "插件职责",
+  "bridge.scopeValue": "仅每轮自动召回注入（捕获与工具由 MemHub 托管）",
+  "bridge.eraseOldLocal": "清除旧本地数据",
+  "bridge.oldLocalToggle": "旧本地数据",
+  "bridge.oldLocalHint": "如果你此前在独立本地模式下存过记忆或 Python 环境，可在此释放 ~/.dsh/integrations/hy-memory/ 的磁盘占用；不会影响 MemHub 记忆库。",
+  "snapshot.cardTitle": "无损备份与恢复",
+  "snapshot.cardDesc": "完整导出或恢复本插件记忆库（保留原始 ID、层级、个人画像与 384 维向量，恢复无需重新嵌入），用于本机迁移或回滚。",
+  "danger.title": "危险操作",
+  "danger.desc": "「彻底清除」仅归档并删除记忆条目；「清除全部数据」会连同向量库、日志、设置和本地 Python 环境一起移除。两者均不可撤销。",
+  "bridge.usageTitle": "桥梁召回用量",
+  "bridge.usageIntro": "本插件通过 MemHub Broker 自动注入上下文的统计；沉淀与模型写入开销请在 MemHub App 查看。",
+  "bridge.sessionSubtitle": "当前由 MemHub 桥梁提供每轮自动记忆注入。",
+  "bridge.sessionBody": "记忆统一由 MemHub 托管与沉淀，本插件仅在对话前自动通过 MemHub Broker 注入相关记忆。如需浏览、编辑或删除记忆，请直接打开 MemHub App。",
+  "personal.title": "个人记忆",
+  "personal.add": "添加记忆",
+  "personal.addPlaceholder": "写一条长期偏好、常用工具或工作习惯，例如：我偏好中文回复、先给结论再给细节…",
+  "personal.addSave": "保存到个人层",
+  "personal.added": "已添加到个人记忆",
+  "personal.addFailed": "添加失败：{message}",
+  "personal.filterAll": "全部",
+  "personal.filterRecalled": "仅看已召回",
+  "personal.activeTag": "标签：{tag} ×",
+  "personal.emptyFiltered": "当前筛选条件下没有个人记忆。",
+  "personal.clearFilter": "清除筛选",
+  "personal.recalledBadge": "已召回 · 原因",
+  "personal.recalledWhy": "查看为什么召回",
+  "personal.layer.l7_intention": "意图",
+  "personal.layer.l3_summary": "摘要",
+  "personal.layer.l1_raw": "原始",
+  "personal.expandMore": "展开全文",
+  "personal.collapse": "收起",
+  "profile.expandAll": "展开全部画像（+{n}）",
+  "profile.collapse": "收起画像",
+  "about.versionTitle": "版本与更新",
+  "about.pluginVersion": "插件版本",
+  "about.sdkVersion": "引擎 SDK",
+  "about.runningMode": "当前模式",
+  "about.remoteNotesTitle": "v{version} 更新内容",
+  "about.changelogTitle": "近期更新日志",
+  "about.changelogHint": "自动读取随版本发布的 CHANGELOG.md，后续新版本更新内容将直接显示在这里。",
+  "about.changelogEmpty": "暂无本地更新记录。",
+  "about.latestBadge": "当前版本",
+  "about.guideTitle": "关于与使用说明",
+  "about.whatDesc": "dsh-hy-memory 是 DeepSeek Harness 的三层长期记忆插件，将对话中的长期偏好、项目决策与会话要点沉淀到本地三层记忆库（SQLite + Chroma + ONNX），也可与 MemHub 桥接协同。",
+  "about.how.recallTitle": "每轮自动召回",
+  "about.how.recallDesc": "提问前自动检索个人、项目、会话三层相关记忆并注入上下文，可在每条记忆的「已召回」标记或写入活动中查看命中原因。",
+  "about.how.captureTitle": "自动沉淀与手动维护",
+  "about.how.captureDesc": "对话后后台自动提炼事实、偏好与个人画像；你也可以在「个人」页随时手动添加、编辑、按标签筛选或永久遗忘。",
+  "about.how.engineTitle": "引擎与开销透明",
+  "about.how.engineDesc": "在「引擎与用量」查看近 7 天召回/写入 token 开销、指定专用记忆模型；在「项目与会话」可按单个项目关闭自动记忆。",
+  "about.how.dataTitle": "本地可控与无损迁移",
+  "about.how.dataDesc": "记忆完全保存在本机 ~/.dsh/integrations/hy-memory/；可在「数据与同步」做保留 ID 与向量的无损备份与恢复。",
+  "about.linksTitle": "开源与反馈",
+  "about.linksDesc": "遇到问题、有功能建议或想查看源码与发布历史，欢迎直接通过 GitHub 仓库或 Issue 反馈。",
+  "about.repoLink": "GitHub 仓库",
+  "about.newIssue": "反馈与提交 Issue",
+  "about.issuesList": "查看已有 Issues",
+  "about.docsLink": "使用文档 (README)",
+  "diag.copyJson": "复制诊断 JSON",
+  "diag.showRaw": "查看原始 JSON ▸",
+  "diag.hideRaw": "收起原始 JSON ▾",
+  "row.deletedUndoHint": "已删除 1 条记忆",
+  "row.undo": "撤销",
+  "usage.dayRecallDetail": "{day} · {tokens} tokens · {turns} 次 · {items} 条",
+  "usage.dayWriteDetail": "{day} · {tokens} tokens · {writes} 次写入",
+  "storage.title": "本地存储概览",
+  "storage.copyDir": "复制目录",
+  "storage.tierBreakdown": "三层记忆分布",
+  "storage.tierSummary": "个人 {personal} · 项目 {project} · 会话 {session}（共 {total} 条）",
+  "storage.engineSpec": "存储与向量",
+  "snapshot.restoreThis": "恢复",
+  "danger.purgeTitle": "彻底清除记忆",
+  "danger.purgeDesc": "保留配置与 Python 环境，先归档为 JSONL 再清空三层记忆。",
+  "danger.eraseTitle": "清除全部数据",
+  "danger.eraseDesc": "删除全部记忆、向量库、日志、设置与 Python 环境，恢复初始状态。",
+  "sidebar.tabsLabel": "侧边栏记忆视图",
+  "sidebar.tabSession": "本会话",
+  "sidebar.tabProject": "本项目",
+  "sidebar.copySession": "点击复制会话 ID：{id}",
+  "sidebar.captureActive": "捕获中",
+  "sidebar.capturePaused": "此项目已暂停",
+  "sidebar.latestRecall": "最近召回",
+  "sidebar.recallSummary": "{n} 条 · 约 {tokens} tok",
+  "sidebar.recallQuery": "匹配：{query}",
+  "sidebar.rawRecall": "原文",
+  "sidebar.usedBadge": "已参考",
+  "sidebar.filterProject": "筛选本项目记忆…",
+  "sidebar.filterEmpty": "没有匹配筛选条件的项目记忆。",
+  "headerBadge.count": "记忆 · {n}",
+  "headerBadge.paused": "记忆 · 已暂停",
+  "headerBadge.tipLocal": "Hy-Memory · 项目 {project}（项目 {projectCount} · 会话 {sessionCount} · {state}），点击打开右侧记忆面板",
+  "headerBadge.tipBridge": "Hy-Memory（MemHub 桥梁 · {status}），点击打开右侧记忆面板",
+  "tool.state.running": "执行中…",
+  "tool.state.writing": "写入中…",
+  "tool.state.failed": "失败",
+  "tool.search.title": "检索记忆",
+  "tool.search.empty": "未命中",
+  "tool.search.hits": "命中 {n} 条",
+  "tool.search.hitsBreakdown": "命中 {n} 条（{breakdown}）",
+  "tool.add.title": "写入记忆",
+  "tool.add.titleTier": "记入{tier}记忆",
+  "tool.add.done": "已保存",
+  "tool.list.title": "查看记忆",
+  "tool.list.titleTier": "查看{tier}记忆",
+  "tool.update.title": "更新记忆",
+  "tool.update.done": "已更新",
+  "tool.delete.title": "删除记忆",
+  "tool.delete.titleTier": "删除{tier}记忆",
+  "tool.delete.done": "已删除",
+  "tool.forget.title": "永久遗忘记忆",
+  "tool.forget.done": "已遗忘",
+  "tool.stats.title": "记忆统计",
+  "tool.moreItems": "… 还有 {n} 条未展开"
 };
 
 // locale/en.json
 var en_default = {
   meta: {
     title: "Memory",
-    description: "Hy-Memory dual-system cognitive memory with personal, project and session tiers, automatic recall and capture, managed in Settings."
+    description: "Adds personal, project, and session long-term memory to DSH: recalls relevant context before each turn, distills preferences and decisions in the background, and stays transparent in Settings and the right sidebar.",
+    detail: "docs/DETAIL.en.md"
   },
   "nav.label": "Memory",
   "section.title": "Memory management",
   "section.subtitle": "Review and tidy personal, project and session memories. Hy-Memory recalls and captures them automatically.",
+  "section.subtitleBridge": "Bridging per-turn memory recall from MemHub; capture and management are handled by MemHub.",
   "tabs.label": "Memory tiers",
   "tabs.personal": "Personal",
   "tabs.project": "Project",
   "tabs.session": "Session",
   "counts.item": "{label} {n}",
   "counts.total": "{n} total",
-  "search.placeholder": "Search memory files…",
+  "search.placeholder": "Search memories…",
+  "search.placeholderPersonal": "Search personal memories…",
+  "search.placeholderProject": "Search project memories…",
+  "search.placeholderSession": "Search session memories…",
+  "header.paused": "Paused",
+  "workspace.viewLabel": "Workspace view",
   "common.close": "Close",
   "common.retry": "Retry",
   "common.refresh": "Refresh",
+  "common.refreshing": "Refreshing…",
+  "common.refreshed": "Refreshed",
   "common.loading": "Loading…",
   "common.details": "Details",
   "common.hideDetails": "Hide details",
-  "banner.notReady.title": "Hy-Memory sidecar is not ready",
-  "banner.notReady.body": "Sidecar state: {state}. Recall and capture resume after it starts.",
+  "banner.notReady.title": "Local memory service is not running",
+  "banner.notReady.body": "Status: {state}. Recall and capture resume automatically once started.",
+  "banner.startingTitle": "Starting local memory service…",
+  "banner.startingBody": "Bringing up the memory engine and local vector store.",
+  "banner.errorTitle": "Local memory service error",
   "banner.upgrading.title": "Upgrading Hy-Memory engine SDK",
   "banner.upgrading.body": "Updating in place to hy-memory {target}; memory resumes automatically once done.",
   "banner.lastError": "Last error: {message}",
   "banner.error": "Could not read memory status: {message}",
-  "banner.start": "Start sidecar",
+  "banner.start": "Start now",
+  "banner.restart": "Restart",
   "banner.starting": "Starting…",
   "diag.title": "Diagnostics",
-  "diag.sidecar": "Sidecar",
+  "diag.sidecar": "Memory service",
   "diag.model": "Model",
   "diag.embedding": "Embedding",
   "diag.mode": "Mode",
@@ -613,6 +802,7 @@ var en_default = {
   "memhub.error.memhub_not_detected": "No MemHub memory store was found. Install and run MemHub once first.",
   "memhub.error.generic": "The action failed: {message}",
   "state.ready": "Ready",
+  "state.idle": "Idle",
   "state.starting": "Starting",
   "state.installing": "Installing environment",
   "state.upgrading": "Upgrading engine SDK",
@@ -656,7 +846,7 @@ var en_default = {
   "activity.kind.delete": "Delete",
   "activity.kind.update": "Update",
   "activity.kind.error": "Error",
-  "activity.kind.sidecar": "Sidecar",
+  "activity.kind.sidecar": "Service",
   "activity.tier.personal": "Personal",
   "activity.tier.project": "Project",
   "activity.tier.session": "Session",
@@ -771,8 +961,11 @@ var en_default = {
   "engine.concurrency": "Concurrent writes",
   "engine.maxPerDrain": "Per-drain cap",
   "engine.disableReasoning": "Disable the model's thinking mode",
-  "engine.save": "Save",
+  "engine.save": "Save engine",
+  "engine.advanced": "Advanced parameters ▸",
+  "engine.hideAdvanced": "Hide advanced parameters ▾",
   "engine.saving": "Saving…",
+  "engine.savedBtn": "Saved",
   "engine.saved": "Saved; applies next round",
   "engine.failed": "Could not save: {message}",
   "engine.hint": "Thinking spends the output budget and the write comes back empty.",
@@ -826,6 +1019,9 @@ var en_default = {
   "usage.daysRecalls": "Recall tokens, last 7 days",
   "usage.daysWrites": "Write tokens, last 7 days",
   "tabs.engine": "Engine",
+  "tabs.data": "Data & sync",
+  "tabs.about": "About",
+  "tabs.bridge": "MemHub bridge",
   "diag.engineTotal": "Memories in the engine",
   "diag.engineScene": "Engine · {scene}",
   "diag.engineRequests": "Engine requests (last hour)",
@@ -861,8 +1057,22 @@ var en_default = {
   "diag.sdkRetryUpgrade": "Retry upgrade",
   "engine.outputTokenParam": "Output token parameter",
   "engine.outputTokenHint": "Defaults to max_tokens; switch to max_completion_tokens only when the selected model or gateway rejects max_tokens (e.g. some OpenAI reasoning models).",
+  "engine.embeddingTitle": "Embedding model",
+  "engine.embeddingMode": "Embedding mode",
+  "engine.embeddingLocal": "Local built-in ONNX (MiniLM · 384-dim, zero config)",
+  "engine.embeddingRemote": "Remote OpenAI-compatible Embedding API",
+  "engine.embeddingSummaryLocal": "Local 384-dim",
+  "engine.embeddingSummaryRemote": "Remote · {model} ({dims}-dim)",
+  "engine.embeddingBaseURL": "Embedding Base URL",
+  "engine.embeddingModel": "Embedding model name",
+  "engine.embeddingApiKey": "API Key",
+  "engine.embeddingApiKeyKept": "Saved — leave blank to keep",
+  "engine.embeddingDims": "Dimensions",
+  "engine.embeddingDimsHint": "Local ONNX is 384-dim; remote models are typically 1024 or 1536-dim. Switching dimensions isolates into a new collection without destroying old data; export a lossless backup under Data & sync first if you plan to migrate. Saving restarts the memory service automatically.",
+  "engine.embeddingRequired": "Enter both Base URL and model name for remote embedding.",
   "snapshot.export": "Lossless backup",
   "snapshot.exporting": "Backing up…",
+  "snapshot.exportedBtn": "Backed up",
   "snapshot.exported": "Backed up {n} memories ({size}) to {path}",
   "snapshot.copyPath": "Copy path",
   "snapshot.import": "Restore backup",
@@ -881,7 +1091,142 @@ var en_default = {
   "snapshot.error.notEmpty": "Store is not empty: purge first or enable merging into a non-empty store",
   "snapshot.error.missing": "Backup file not found; check the path",
   "snapshot.error.embeddingMismatch": "Backup embedding dimensions do not match the active embedder",
-  "snapshot.error.userMismatch": "Backup user_id does not match the current user"
+  "snapshot.error.userMismatch": "Backup user_id does not match the current user",
+  "backend.title": "Backend mode",
+  "backend.mode.auto": "Auto (recommended)",
+  "backend.mode.local": "Standalone local",
+  "backend.mode.memhub": "MemHub bridge",
+  "backend.active.local": "Standalone local engine",
+  "backend.active.memhub": "MemHub bridge mode",
+  "backend.switched": "✓ Switched",
+  "backend.desc.local": "Running the built-in standalone three-tier memory engine (local SQLite + Chroma + ONNX), independent of MemHub.",
+  "backend.desc.memhub": "Running as a MemHub bridge: the local memory service is stopped and auto-capture is delegated to MemHub. This plugin only handles per-turn auto-recall injection; active memory tools are provided by the official MemHub MCP, and browsing/editing lives in the MemHub App.",
+  "bridge.banner.title": "MemHub bridge is not ready",
+  "bridge.banner.offlineBody": "Bridge mode is active, but the MemHub Broker is not running. To avoid splitting your memories across two stores, local capture will not start automatically; launch the MemHub App or switch to Standalone local mode.",
+  "bridge.banner.authBody": "MemHub was detected, but host authorization or credentials are unavailable. Re-pair DeepSeek Harness in MemHub or switch to Standalone local mode.",
+  "bridge.recheck": "Re-check",
+  "bridge.rechecking": "Checking…",
+  "bridge.recheckedBtn": "Checked",
+  "bridge.recheckedOk": "Checked at {time} · Broker running{port}",
+  "bridge.recheckedOffline": "Checked at {time} · No running Broker detected",
+  "bridge.recheckedError": "Check failed: {message}",
+  "bridge.switchLocal": "Switch to standalone local",
+  "bridge.broker": "MemHub Broker",
+  "bridge.offline": "Disconnected",
+  "bridge.granted": "Granted capabilities",
+  "bridge.scope": "Plugin role",
+  "bridge.scopeValue": "Auto-recall injection only (capture & tools managed by MemHub)",
+  "bridge.eraseOldLocal": "Erase old local data",
+  "bridge.oldLocalToggle": "Old local data",
+  "bridge.oldLocalHint": "If you previously ran standalone local mode, you can free disk space under ~/.dsh/integrations/hy-memory/ here without touching MemHub.",
+  "snapshot.cardTitle": "Lossless backup & restore",
+  "snapshot.cardDesc": "Export or restore the full local store with original IDs, layers, profile and 384-dim vectors (zero re-embedding), for local migration or rollback.",
+  "danger.title": "Danger zone",
+  "danger.desc": "Purge archives and removes memory rows only; Erase all data also removes the vector store, logs, settings and local Python environment. Neither can be undone.",
+  "bridge.usageTitle": "Bridge recall usage",
+  "bridge.usageIntro": "Context injected per turn through the MemHub Broker; see MemHub App for capture and model write usage.",
+  "bridge.sessionSubtitle": "Per-turn memory injection is bridged from MemHub.",
+  "bridge.sessionBody": "Memories are stored and captured by MemHub; this plugin automatically injects relevant context before each turn via the MemHub Broker. Open the MemHub App to browse, edit or delete memories.",
+  "personal.title": "Personal memories",
+  "personal.add": "Add memory",
+  "personal.addPlaceholder": "Add a lasting preference, tool, or habit — e.g. concise answers first, favorite editor or workflow…",
+  "personal.addSave": "Save to personal",
+  "personal.added": "Added to personal memories",
+  "personal.addFailed": "Could not add: {message}",
+  "personal.filterAll": "All",
+  "personal.filterRecalled": "Recalled only",
+  "personal.activeTag": "Tag: {tag} ×",
+  "personal.emptyFiltered": "No personal memories match the active filter.",
+  "personal.clearFilter": "Clear filter",
+  "personal.recalledBadge": "Recalled · why",
+  "personal.recalledWhy": "See why this was recalled",
+  "personal.layer.l7_intention": "Intention",
+  "personal.layer.l3_summary": "Summary",
+  "personal.layer.l1_raw": "Raw",
+  "personal.expandMore": "Expand",
+  "personal.collapse": "Collapse",
+  "profile.expandAll": "Show full profile (+{n})",
+  "profile.collapse": "Collapse profile",
+  "about.versionTitle": "Version & updates",
+  "about.pluginVersion": "Plugin version",
+  "about.sdkVersion": "Engine SDK",
+  "about.runningMode": "Active mode",
+  "about.remoteNotesTitle": "What's new in v{version}",
+  "about.changelogTitle": "Recent release notes",
+  "about.changelogHint": "Loaded automatically from the bundled CHANGELOG.md; future versions appear here as soon as they ship.",
+  "about.changelogEmpty": "No local release notes available.",
+  "about.latestBadge": "Current",
+  "about.guideTitle": "About & how to use",
+  "about.whatDesc": "dsh-hy-memory is a three-tier long-term memory plugin for DeepSeek Harness. It stores personal, project, and session memories locally (SQLite + Chroma + ONNX) and can also run as a MemHub bridge.",
+  "about.how.recallTitle": "Automatic per-turn recall",
+  "about.how.recallDesc": "Relevant memories from personal, project, and session tiers are injected before each turn. Click the Recalled badge on a card or open Write activity to inspect why.",
+  "about.how.captureTitle": "Auto-capture & manual curation",
+  "about.how.captureDesc": "Facts, preferences, and your profile are distilled in the background after chats. You can also manually add, edit, filter by tag, or permanently forget items under Personal.",
+  "about.how.engineTitle": "Transparent engine & usage",
+  "about.how.engineDesc": "Track 7-day recall and write token usage and choose a dedicated memory model under Engine, or opt individual projects out under Project & sessions.",
+  "about.how.dataTitle": "Local control & lossless backup",
+  "about.how.dataDesc": "All local data lives under ~/.dsh/integrations/hy-memory/. Export or restore lossless backups with preserved IDs and vectors under Data & sync.",
+  "about.linksTitle": "Open source & feedback",
+  "about.linksDesc": "Found a bug, have an idea, or want to browse the source and release history? Open an issue or visit the GitHub repository.",
+  "about.repoLink": "GitHub repository",
+  "about.newIssue": "Feedback & Issues",
+  "about.issuesList": "Browse issues",
+  "about.docsLink": "Documentation (README)",
+  "diag.copyJson": "Copy diagnostics JSON",
+  "diag.showRaw": "Show raw JSON ▸",
+  "diag.hideRaw": "Hide raw JSON ▾",
+  "row.deletedUndoHint": "Deleted 1 memory",
+  "row.undo": "Undo",
+  "usage.dayRecallDetail": "{day} · {tokens} tokens · {turns} recalls · {items} items",
+  "usage.dayWriteDetail": "{day} · {tokens} tokens · {writes} writes",
+  "storage.title": "Local storage overview",
+  "storage.copyDir": "Copy directory",
+  "storage.tierBreakdown": "Memory breakdown",
+  "storage.tierSummary": "Personal {personal} · Project {project} · Session {session} ({total} total)",
+  "storage.engineSpec": "Store & embeddings",
+  "snapshot.restoreThis": "Restore",
+  "danger.purgeTitle": "Purge all memories",
+  "danger.purgeDesc": "Archives memories to JSONL then clears all three tiers while keeping settings and environment.",
+  "danger.eraseTitle": "Erase all plugin data",
+  "danger.eraseDesc": "Deletes memories, vector store, logs, settings, and the Python environment.",
+  "sidebar.tabsLabel": "Sidebar memory views",
+  "sidebar.tabSession": "This session",
+  "sidebar.tabProject": "This project",
+  "sidebar.copySession": "Copy session ID: {id}",
+  "sidebar.captureActive": "Capturing",
+  "sidebar.capturePaused": "Project paused",
+  "sidebar.latestRecall": "Latest recall",
+  "sidebar.recallSummary": "{n} items · ~{tokens} tok",
+  "sidebar.recallQuery": "Query: {query}",
+  "sidebar.rawRecall": "Raw",
+  "sidebar.usedBadge": "Referenced",
+  "sidebar.filterProject": "Filter project memories…",
+  "sidebar.filterEmpty": "No project memories match the filter.",
+  "headerBadge.count": "Memory · {n}",
+  "headerBadge.paused": "Memory · Paused",
+  "headerBadge.tipLocal": "Hy-Memory · Project {project} ({projectCount} project · {sessionCount} session · {state}); click to open Memory sidebar",
+  "headerBadge.tipBridge": "Hy-Memory (MemHub bridge · {status}); click to open Memory sidebar",
+  "tool.state.running": "Running…",
+  "tool.state.writing": "Saving…",
+  "tool.state.failed": "Failed",
+  "tool.search.title": "Search memory",
+  "tool.search.empty": "No matches",
+  "tool.search.hits": "{n} hits",
+  "tool.search.hitsBreakdown": "{n} hits ({breakdown})",
+  "tool.add.title": "Save memory",
+  "tool.add.titleTier": "Save to {tier} memory",
+  "tool.add.done": "Saved",
+  "tool.list.title": "List memories",
+  "tool.list.titleTier": "List {tier} memories",
+  "tool.update.title": "Update memory",
+  "tool.update.done": "Updated",
+  "tool.delete.title": "Delete memory",
+  "tool.delete.titleTier": "Delete {tier} memory",
+  "tool.delete.done": "Deleted",
+  "tool.forget.title": "Forget memory",
+  "tool.forget.done": "Forgotten",
+  "tool.stats.title": "Memory stats",
+  "tool.moreItems": "… {n} more items"
 };
 
 // client-src/locale.js
@@ -1054,7 +1399,11 @@ var ICON_PATHS = {
   check: ["M20 6 9 17l-5-5"],
   search: ["M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z", "M21 21l-4.35-4.35"],
   refresh: ["M23 4v6h-6", "M20.49 15a9 9 0 1 1-2.12-9.36L23 10"],
-  hash: ["M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"]
+  hash: ["M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"],
+  sparkles: ["M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z", "M19 3v3M17.5 4.5h3M5 17v3M3.5 18.5h3"],
+  layers: ["M12 3L3 8l9 5 9-5-9-5z", "M3 13l9 5 9-5", "M3 18l9 5 9-5"],
+  sliders: ["M4 6h16M4 12h16M4 18h16", "M9 4v4M15 10v4M11 16v4"],
+  database: ["M12 3C7.03 3 3 4.79 3 7s4.03 4 9 4 9-1.79 9-4-4.03-4-9-4z", "M3 7v5c0 2.21 4.03 4 9 4s9-1.79 9-4V7", "M3 12v5c0 2.21 4.03 4 9 4s9-1.79 9-4v-5"]
 };
 function GitHubMark(props) {
   const size = typeof props.size === "number" ? props.size : 16;
@@ -1069,6 +1418,31 @@ function GitHubMark(props) {
   }, h("path", {
     d: "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"
   }));
+}
+function PluginMark(props) {
+  const size = typeof props.size === "number" ? props.size : 18;
+  return h(
+    "svg",
+    {
+      className: props.className,
+      style: props.style,
+      viewBox: "11 11 42 42",
+      width: size,
+      height: size,
+      fill: "none",
+      stroke: "currentColor",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": "true",
+      focusable: "false"
+    },
+    h("path", { d: "M22 24 42 20M22 24 32 38M42 20 32 38M32 38 18 44M32 38 46 42", strokeWidth: 2.1, opacity: 0.78 }),
+    h("circle", { cx: 22, cy: 24, r: 4.2, strokeWidth: 2.6 }),
+    h("circle", { cx: 42, cy: 20, r: 3.4, strokeWidth: 2.6 }),
+    h("circle", { cx: 32, cy: 38, r: 4.6, strokeWidth: 2.6 }),
+    h("circle", { cx: 18, cy: 44, r: 3, strokeWidth: 2.6 }),
+    h("circle", { cx: 46, cy: 42, r: 3.2, strokeWidth: 2.6 })
+  );
 }
 function Icon(props) {
   const name = props.name;
@@ -1222,6 +1596,15 @@ function normalizeItem(item) {
     sessionId: typeof source.sessionId === "string" ? source.sessionId : ""
   };
 }
+function filterItems(items, query) {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return items;
+  return items.filter((item) => {
+    if (item.content.toLowerCase().includes(needle)) return true;
+    if (item.tags.some((tag) => tag.toLowerCase().includes(needle))) return true;
+    return [item.layer, item.status, item.projectKey, item.sessionId].some((value) => typeof value === "string" && value.toLowerCase().includes(needle));
+  });
+}
 function shortId(value, length = 8) {
   const text = typeof value === "string" ? value : "";
   if (text.length <= length) return text;
@@ -1317,6 +1700,16 @@ var PANEL_CSS = `
 .hm-title { margin:0; font-size:17px; font-weight:600; color:var(--dsw-alias-label-primary); }
 .hm-h2 { margin:0; font-size:14px; font-weight:600; color:var(--dsw-alias-label-primary); }
 .hm-header { container-type:inline-size; }
+.hm-headerMeta {
+  margin:4px 0 0;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  font-size:12px;
+  color:var(--dsw-alias-label-secondary);
+}
+.hm-headerSep { opacity:.45; }
 .hm-subtitle {
   margin:4px 0 0;
   font-size:12px;
@@ -1344,11 +1737,15 @@ var PANEL_CSS = `
 .hm-fieldValue { display:flex; align-items:center; gap:6px; color:var(--dsw-alias-label-primary); font-size:12px; overflow-wrap:anywhere; }
 .hm-mono { font-family:var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:11px; color:var(--dsw-alias-label-secondary); }
 .hm-pre { margin:0; padding:10px; border-radius:8px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-markdown-code-block, var(--dsw-alias-bg-layer-2)); color:var(--dsw-alias-label-secondary); font-family:var(--dsw-font-mono, ui-monospace, monospace); font-size:11px; max-height:260px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
-.hm-banner { border:1px solid var(--dsw-alias-state-warn-primary); background:var(--dsw-alias-bg-layer-1); border-radius:10px; padding:12px 14px; display:flex; flex-direction:column; gap:8px; }
-.hm-bannerText { display:flex; flex-direction:column; gap:2px; }
+.hm-banner { border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1)); border-radius:10px; padding:11px 14px; display:flex; flex-direction:column; gap:8px; }
+.hm-bannerInline { flex-direction:row; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px 14px; }
+.hm-bannerCalm { border-color:var(--dsw-alias-border-l1); }
+.hm-bannerError { border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary) 50%, var(--dsw-alias-border-l1)); }
+.hm-bannerTitleRow { display:flex; align-items:center; gap:7px; }
+.hm-bannerText { display:flex; flex-direction:column; gap:2px; flex:1 1 220px; min-width:0; }
 .hm-bannerText strong { font-size:13px; }
 .hm-bannerText p { margin:0; font-size:12px; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; }
-.hm-bannerActions { display:flex; gap:8px; flex-wrap:wrap; }
+.hm-bannerActions { display:flex; gap:8px; flex-wrap:wrap; flex:none; }
 .hm-headerMain { display:flex; align-items:flex-start; gap:10px; min-width:0; }
 .hm-switch { appearance:none; border:0; background:transparent; padding:0; cursor:pointer; display:inline-flex; align-items:center; }
 .hm-switchTrack { position:relative; display:inline-block; width:34px; height:20px; border-radius:999px; background:var(--dsw-alias-border-l2); transition:background-color .12s ease; }
@@ -1357,14 +1754,20 @@ var PANEL_CSS = `
 .hm-switchTrack[data-on="true"] .hm-switchThumb { transform:translateX(14px); }
 .hm-switch:focus-visible .hm-switchTrack { outline:1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset:2px; }
 .hm-switch:disabled { opacity:.5; cursor:default; }
-.hm-projectBar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-.hm-picker { position:relative; display:inline-flex; }
+.hm-projectBar { display:flex; align-items:center; gap:8px; flex-wrap:nowrap; min-width:0; }
+.hm-picker { position:relative; display:inline-flex; flex:none; }
+.hm-pickerRight .hm-menuCard { left:auto; right:0; }
 .hm-pill { appearance:none; display:inline-flex; align-items:center; gap:6px; max-width:260px; height:28px; padding:0 10px; border:1px solid var(--dsw-alias-border-l2); border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; cursor:pointer; }
+.hm-pillFixed { width:168px; max-width:168px; flex:none; }
 .hm-pill:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .hm-pillLabel { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.hm-pillLabelScroll { flex:1 1 0; min-width:0; overflow-x:auto; overflow-y:hidden; text-overflow:clip; white-space:nowrap; scrollbar-width:none; text-align:left; }
+.hm-pillLabelScroll::-webkit-scrollbar { display:none; }
 .hm-pillChevron { display:inline-flex; flex:none; color:var(--dsw-alias-label-tertiary); }
 .hm-tabsRow { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-.hm-projectBar .hm-searchField { min-width:160px; }
+.hm-projectBar .hm-captureToggle { flex:none; white-space:nowrap; }
+.hm-projectBar .hm-searchField { flex:1 1 110px; min-width:96px; max-width:220px; margin-left:auto; }
+.hm-projectBar .hm-iconButton { flex:none; }
 .hm-pager { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding-top:2px; color:var(--dsw-alias-label-tertiary); font-size:11px; }
 .hm-pagerNav { display:flex; align-items:center; gap:6px; }
 .hm-pageButton { appearance:none; width:24px; height:24px; padding:0; border:1px solid var(--dsw-alias-border-l2); border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); display:inline-flex; align-items:center; justify-content:center; cursor:pointer; }
@@ -1388,20 +1791,35 @@ var PANEL_CSS = `
 .hm-engine { margin-top:6px; }
 .hm-engineSummary { cursor:pointer; font-size:12px; color:var(--dsw-alias-label-secondary); }
 .hm-engineGrid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px 12px; margin:8px 0; }
-/* Usage cells mirror the reference dashboard: label above, big number, small hint. */
-.hm-usageGrid { display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px; margin:10px 0 2px; }
-.hm-usageCell { display:flex; flex-direction:column; gap:2px; padding:10px 12px; border-radius:10px; background:var(--hm-surface-2, rgba(127,127,127,0.08)); }
+.hm-engineSection { margin:10px 0; padding-top:10px; border-top:1px solid var(--dsw-alias-border-l1); display:flex; flex-direction:column; gap:8px; }
+.hm-engineSectionHead { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.hm-engineSectionTitle { font-size:12px; font-weight:600; color:var(--dsw-alias-label-primary); }
+.hm-advancedToggle { appearance:none; border:0; background:transparent; padding:4px 0; color:var(--dsw-alias-label-secondary); font:inherit; font-size:12px; display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+.hm-advancedToggle:hover { color:var(--dsw-alias-label-primary); }
+.hm-advancedToggle:focus-visible { outline:1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset:2px; border-radius:4px; }
+/* Usage cells: clean flat surface with hairline separation instead of heavy nested boxes. */
+.hm-usageGrid { display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:1px; margin:6px 0 2px; border-radius:10px; overflow:hidden; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-border-l1); }
+.hm-usageCell { display:flex; flex-direction:column; gap:2px; padding:10px 12px; background:var(--dsw-alias-bg-layer-1); }
 .hm-usageLabel { font-size:12px; opacity:0.72; }
 .hm-usageValue { font-size:20px; font-weight:600; line-height:1.2; font-variant-numeric:tabular-nums; }
 .hm-usageHint { font-size:11px; opacity:0.55; }
-/* Seven-day bars: fixed height so a quiet day still occupies its slot. */
-.hm-daysGrid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; margin-top:12px; }
-.hm-days { display:flex; flex-direction:column; gap:6px; }
-.hm-daysHead { font-size:12px; opacity:0.72; }
-.hm-daysBars { display:flex; align-items:flex-end; gap:4px; height:56px; padding:4px 0; border-bottom:1px solid var(--hm-border-1, rgba(127,127,127,0.18)); }
-.hm-daysBar { flex:1 1 0; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; height:100%; gap:2px; min-width:0; }
-.hm-daysFill { display:block; width:100%; max-width:18px; border-radius:3px 3px 0 0; background:var(--hm-accent, #6b8afd); opacity:0.85; }
-.hm-daysLabel { font-size:10px; opacity:0.5; white-space:nowrap; }
+/* Seven-day interactive bars: clickable columns with selected value readout. */
+.hm-daysGrid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:14px; margin-top:10px; }
+.hm-days { display:flex; flex-direction:column; gap:6px; padding:10px 12px; border-radius:10px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); }
+.hm-daysHeadRow { display:flex; align-items:baseline; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.hm-daysHead { font-size:12px; font-weight:500; color:var(--dsw-alias-label-secondary); }
+.hm-daysDetail { font-size:11px; color:var(--dsw-alias-label-primary); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.hm-daysBars { display:flex; align-items:flex-end; gap:4px; height:84px; padding:14px 2px 2px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.hm-daysBar { appearance:none; border:0; background:transparent; padding:0 2px; flex:1 1 0; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; height:100%; gap:3px; min-width:0; cursor:pointer; color:inherit; font:inherit; border-radius:6px 6px 0 0; }
+.hm-daysBar:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.hm-daysBar:focus-visible { outline:1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset:1px; }
+.hm-daysTrack { width:100%; flex:1 1 0; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; gap:2px; min-height:0; }
+.hm-daysVal { font-size:9px; line-height:1; color:var(--dsw-alias-label-primary); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.hm-daysFill { display:block; width:100%; max-width:20px; border-radius:4px 4px 0 0; background:color-mix(in srgb, var(--hm-accent, #6b8afd) 55%, transparent); transition:background-color .12s ease, opacity .12s ease; }
+.hm-daysBar:hover .hm-daysFill { background:color-mix(in srgb, var(--hm-accent, #6b8afd) 82%, transparent); }
+.hm-daysBar[data-active="true"] .hm-daysFill { background:var(--hm-accent, #6b8afd); }
+.hm-daysLabel { font-size:10px; color:var(--dsw-alias-label-tertiary); white-space:nowrap; font-variant-numeric:tabular-nums; }
+.hm-daysBar[data-active="true"] .hm-daysLabel { color:var(--dsw-alias-label-primary); font-weight:600; }
 .hm-contextLine { margin:0; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 .hm-countLine { margin:0; font-size:11px; color:var(--dsw-alias-label-secondary); }
 .hm-fileHead { display:flex; align-items:center; gap:10px; width:100%; min-width:0; }
@@ -1421,6 +1839,27 @@ var PANEL_CSS = `
 .hm-snapshotMeta { font-size:11px; color:var(--dsw-alias-label-secondary); display:flex; gap:8px; flex-wrap:wrap; }
 .hm-upgradeNotice { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 10px; border-radius:8px; border:1px solid var(--dsw-alias-state-warn-primary); background:var(--dsw-alias-bg-layer-2); font-size:12px; color:var(--dsw-alias-label-secondary); }
 .hm-inlineAction { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.hm-modeRow { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.hm-modeLeft { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
+.hm-modeRight { display:flex; align-items:center; gap:8px; flex:none; margin-left:auto; }
+.hm-modeSwitch { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.hm-storagePathRow { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; border-radius:8px; background:var(--dsw-alias-bg-layer-2); min-width:0; }
+.hm-storagePathText { font-family:var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:11px; color:var(--dsw-alias-label-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1 1 auto; }
+.hm-snapshotInline { display:flex; flex-direction:column; border-top:1px solid var(--dsw-alias-border-l1); padding-top:4px; }
+.hm-snapshotRow { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 2px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.hm-snapshotRow:last-child { border-bottom:0; padding-bottom:2px; }
+.hm-snapshotRowMain { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1 1 auto; }
+.hm-snapshotRowName { font-family:var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:11px; color:var(--dsw-alias-label-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.hm-snapshotRowActions { display:flex; align-items:center; gap:4px; flex:none; }
+.hm-dangerList { display:flex; flex-direction:column; }
+.hm-dangerItem { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 0; border-top:1px solid var(--dsw-alias-border-l1); }
+.hm-dangerItem:first-child { border-top:0; padding-top:2px; }
+.hm-dangerItem:last-child { padding-bottom:2px; }
+.hm-dangerItemText { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1 1 auto; }
+.hm-dangerItemText strong { font-size:12px; font-weight:600; color:var(--dsw-alias-label-primary); }
+.hm-dangerItemText span { font-size:11px; color:var(--dsw-alias-label-secondary); }
+.hm-dangerCard { border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, var(--dsw-alias-border-l1)); }
+.hm-bridgeCleanup { display:flex; flex-direction:column; gap:8px; border-top:1px dashed var(--dsw-alias-border-l1); padding-top:8px; }
 .hm-captureToggle { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--dsw-alias-label-secondary); cursor:pointer; }
 .hm-captureCheck { width:13px; height:13px; margin:0; accent-color:var(--dsw-alias-brand-primary); cursor:pointer; }
 .hm-captureCheck:disabled { cursor:not-allowed; opacity:0.5; }
@@ -1450,9 +1889,14 @@ var PANEL_CSS = `
 .hm-iconButton { appearance:none; width:26px; height:26px; padding:0; border:1px solid var(--dsw-alias-border-l2); border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); display:inline-flex; align-items:center; justify-content:center; cursor:pointer; }
 .hm-iconButton:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .hm-iconButton:focus-visible { outline:1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset:2px; }
-.hm-files { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
-.hm-file { position:relative; display:flex; flex-direction:column; align-items:stretch; gap:0; padding:10px 12px; border:1px solid var(--dsw-alias-border-l1); border-radius:var(--dsw-radius-lg, 14px); background:var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-2)); }
-.hm-file:hover { border-color:var(--dsw-alias-border-l2); }
+.hm-iconButton:disabled { opacity:.55; cursor:default; }
+.hm-iconButton-done { border-color:var(--dsw-alias-state-success-primary); color:var(--dsw-alias-state-success-primary); }
+@keyframes hm-spin { from { transform:rotate(0deg); } to { transform:rotate(360deg); } }
+.hm-iconButton-spin svg { animation:hm-spin .7s linear infinite; }
+.hm-files { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:0; border:1px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1)); }
+.hm-file { position:relative; display:flex; flex-direction:column; align-items:stretch; gap:0; padding:10px 12px; border-bottom:1px solid var(--dsw-alias-border-l1); background:transparent; }
+.hm-file:last-child { border-bottom:0; }
+.hm-file:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .hm-fileIcon { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; flex:none; border:1px solid var(--dsw-alias-border-l1); border-radius:var(--dsw-radius-md, 9px); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-tertiary); }
 .hm-fileText { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1 1 auto; }
 .hm-fileTitle { margin:0; font-size:13px; font-weight:600; color:var(--dsw-alias-label-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -1499,11 +1943,67 @@ var PANEL_CSS = `
 .hm-disclosureTitle { color:var(--dsw-alias-label-primary); font-weight:600; }
 .hm-disclosureBody { display:flex; flex-direction:column; gap:8px; padding:0 12px 12px; }
 .hm-activity { display:flex; flex-direction:column; gap:6px; max-height:260px; overflow:auto; }
-.hm-profileCard { margin-bottom:12px; }
+.hm-profileCard { margin-bottom:2px; }
+.hm-profileIdentity { display:flex; flex-wrap:wrap; gap:6px 16px; padding-bottom:6px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.hm-profileDetails { display:flex; flex-direction:column; gap:7px; }
+.hm-profileRow { display:grid; grid-template-columns:64px minmax(0, 1fr); gap:8px; align-items:baseline; font-size:12px; }
 .hm-profileFields { display:flex; flex-wrap:wrap; gap:8px 18px; }
-.hm-profileField { display:flex; align-items:baseline; gap:6px; font-size:12px; }
-.hm-profileKey { opacity:0.55; }
-.hm-profileValue { font-weight:500; }
+.hm-profileField { display:inline-flex; align-items:baseline; gap:6px; font-size:12px; }
+.hm-profileKey { color:var(--dsw-alias-label-tertiary); font-size:11px; flex:none; }
+.hm-profileValue { font-weight:500; color:var(--dsw-alias-label-primary); overflow-wrap:anywhere; }
+.hm-profileChips { display:flex; flex-wrap:wrap; gap:5px; }
+.hm-profileChip { display:inline-flex; align-items:center; padding:1px 8px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font-size:11px; line-height:1.5; }
+.hm-personalHead { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.hm-personalCount { font-size:11px; color:var(--dsw-alias-label-tertiary); padding:1px 7px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); }
+.hm-filterBar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.hm-filterChip { appearance:none; border:0; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font:inherit; font-size:11px; padding:4px 10px; display:inline-flex; align-items:center; gap:5px; cursor:pointer; transition:background-color .12s ease, color .12s ease, box-shadow .12s ease; }
+.hm-filterChip:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.hm-filterChip[data-active="true"] { background:var(--dsw-alias-button-primary-fill); color:var(--dsw-alias-label-primary-foreground); box-shadow:0 1px 4px var(--dsw-alias-bg-mask-1); }
+.hm-filterChipCount { opacity:.72; font-variant-numeric:tabular-nums; }
+.hm-addComposer { display:flex; flex-direction:column; gap:8px; padding:12px 14px; border:1px solid var(--dsw-alias-border-l2); border-radius:12px; background:var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1)); }
+.hm-pCard { position:relative; display:flex; flex-direction:column; gap:7px; padding:11px 13px; border:0; border-bottom:1px solid var(--dsw-alias-border-l1); border-radius:0; background:transparent; transition:background-color .1s ease; }
+.hm-pCard:first-child { border-top-left-radius:9px; border-top-right-radius:9px; }
+.hm-pCard:last-child { border-bottom:0; border-bottom-left-radius:9px; border-bottom-right-radius:9px; }
+.hm-pCard:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.hm-pCardHead { display:flex; align-items:flex-start; gap:8px; width:100%; min-width:0; }
+.hm-pCardMain { flex:1 1 0; min-width:0; cursor:pointer; }
+.hm-pCardMain:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; border-radius:6px; }
+.hm-pCardText { margin:0; font-size:13px; line-height:1.55; color:var(--dsw-alias-label-primary); white-space:pre-wrap; overflow-wrap:anywhere; }
+.hm-pCardText-clamp { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.hm-pCardFoot { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.hm-pCardTags { display:flex; align-items:center; gap:5px; flex-wrap:wrap; min-width:0; }
+.hm-pTag { appearance:none; border:0; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font:inherit; font-size:11px; padding:1px 8px; line-height:1.5; cursor:pointer; }
+.hm-pTag:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.hm-pTag[data-active="true"] { background:var(--dsw-alias-button-primary-fill); color:var(--dsw-alias-label-primary-foreground); }
+.hm-pLayerTag { display:inline-flex; align-items:center; padding:1px 7px; border-radius:999px; background:color-mix(in srgb, var(--dsw-alias-link) 14%, transparent); color:var(--dsw-alias-link); font-size:11px; line-height:1.5; }
+.hm-whyChip { appearance:none; border:0; border-radius:999px; background:color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent); color:var(--dsw-alias-state-success-primary); font:inherit; font-size:11px; padding:1px 8px; line-height:1.5; cursor:pointer; display:inline-flex; align-items:center; gap:4px; }
+.hm-whyChip:hover { background:color-mix(in srgb, var(--dsw-alias-state-success-primary) 22%, transparent); }
+.hm-pCardMeta { display:inline-flex; align-items:center; gap:8px; font-size:11px; color:var(--dsw-alias-label-tertiary); margin-left:auto; flex-wrap:wrap; }
+.hm-aboutReleases { display:flex; flex-direction:column; gap:0; }
+.hm-release { border:0; border-top:1px solid var(--dsw-alias-border-l1); border-radius:0; padding:10px 2px; background:transparent; }
+.hm-release:first-child { border-top:0; padding-top:2px; }
+.hm-release:last-child { padding-bottom:2px; }
+.hm-releaseHead { display:flex; align-items:center; gap:8px; cursor:pointer; list-style:none; font-size:12px; font-weight:600; color:var(--dsw-alias-label-primary); }
+.hm-releaseHead::-webkit-details-marker { display:none; }
+.hm-releaseVer { font-family:var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:12px; font-weight:600; }
+.hm-releaseSummary { font-weight:400; color:var(--dsw-alias-label-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 1 auto; min-width:0; }
+.hm-releaseBody { margin-top:8px; padding-top:8px; border-top:1px dashed var(--dsw-alias-border-l1); display:flex; flex-direction:column; gap:8px; }
+.hm-releaseSectionTitle { margin:0 0 4px; font-size:11px; font-weight:600; color:var(--dsw-alias-label-secondary); }
+.hm-releaseList { margin:0; padding-left:16px; display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--dsw-alias-label-secondary); line-height:1.5; }
+.hm-releaseList strong { color:var(--dsw-alias-label-primary); font-weight:600; }
+.hm-guideList { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px 16px; padding-top:4px; }
+.hm-guideItem { padding:0; border-radius:0; background:transparent; display:flex; flex-direction:column; gap:4px; }
+.hm-guideHead { display:flex; align-items:center; gap:7px; }
+.hm-guideIcon { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; flex:none; border-radius:7px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); }
+.hm-guideItem strong { font-size:12px; color:var(--dsw-alias-label-primary); }
+.hm-guideItem p { margin:0; font-size:12px; color:var(--dsw-alias-label-secondary); line-height:1.5; }
+.hm-aboutLinks { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.hm-aboutLinkBtn { display:inline-flex; align-items:center; gap:6px; padding:5px 11px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font-size:12px; text-decoration:none; }
+.hm-aboutLinkBtn:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.hm-remoteNotes { padding:10px 12px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); display:flex; flex-direction:column; gap:6px; }
+.hm-remoteNotesTitle { font-size:12px; font-weight:600; color:var(--dsw-alias-label-primary); }
+.hm-remoteNotesBody { margin:0; font-size:12px; line-height:1.55; color:var(--dsw-alias-label-secondary); white-space:pre-wrap; overflow-wrap:anywhere; max-height:220px; overflow:auto; }
+.hm-tabDot { display:inline-block; width:6px; height:6px; border-radius:999px; background:var(--dsw-alias-brand-primary, var(--dsw-alias-link)); margin-left:4px; vertical-align:middle; }
 .hm-narratives { display:flex; flex-direction:column; gap:8px; margin:0 0 12px; }
 .hm-narrative { border:1px solid var(--hm-border-1, rgba(127,127,127,0.18)); border-radius:8px; padding:8px 10px; }
 .hm-narrativeHead { display:flex; align-items:center; gap:6px; cursor:pointer; font-size:12px; opacity:0.8; }
@@ -1530,14 +2030,23 @@ var PANEL_CSS = `
 .hm-dot[data-state="error"] { background:var(--dsw-alias-state-error-primary); }
 .hm-btn { appearance:none; border:1px solid transparent; border-radius:8px; font:inherit; font-size:12px; padding:5px 12px; cursor:pointer; background:transparent; color:var(--dsw-alias-label-primary); display:inline-flex; align-items:center; gap:6px; }
 .hm-btn-sm { padding:3px 9px; font-size:11px; border-radius:7px; }
+.hm-btnStable { min-width:92px; justify-content:center; white-space:nowrap; }
+.hm-btnStable-wide { min-width:112px; justify-content:center; white-space:nowrap; }
+.hm-workspaceSeg { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.hm-undoBar { position:sticky; bottom:10px; z-index:30; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 14px; border-radius:10px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-1)); box-shadow:0 8px 24px var(--dsw-alias-bg-mask-drop); font-size:12px; color:var(--dsw-alias-label-primary); }
+.hm-undoText { display:inline-flex; align-items:center; gap:8px; min-width:0; }
+.hm-diagRawActions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding-top:4px; border-top:1px solid var(--dsw-alias-border-l1); }
 .hm-btn-ghost:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .hm-btn-outline { border-color:var(--dsw-alias-border-l2); }
 .hm-btn-outline:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .hm-btn-primary { background:var(--dsw-alias-button-primary-fill); color:var(--dsw-alias-label-primary-foreground); }
 .hm-btn-primary:hover { background:var(--dsw-alias-button-primary-hover); }
 .hm-btn:disabled { opacity:.5; cursor:default; }
-.hm-inputWrap { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-layer-2); padding:0 8px; min-height:28px; }
-.hm-input { appearance:none; border:0; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; padding:4px 0; width:100%; min-width:120px; }
+.hm-inputWrap { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-layer-2); padding:0 8px; min-height:28px; width:100%; }
+.hm-inputWrap:focus-within { border-color:var(--dsw-alias-brand-primary); }
+.hm-input { appearance:none; border:0; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; padding:4px 0; width:100%; min-width:0; }
+.hm-inputSelect { cursor:pointer; }
+.hm-inputSelect option { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); }
 .hm-input:focus { outline:none; }
 .hm-modalRoot { position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center; padding:24px; }
 .hm-modalMask { position:absolute; inset:0; background:var(--dsw-alias-bg-mask-2); }
@@ -1550,7 +2059,52 @@ var PANEL_CSS = `
 .hm-modalBody { font-size:12px; color:var(--dsw-alias-label-secondary); }
 .hm-modalFooter { display:flex; justify-content:flex-end; gap:8px; }
 .hm-tip { display:inline-flex; min-width:0; }
-.hm-sessionPanel { gap:14px; padding:4px 16px 20px; }
+.hm-sessionPanel { gap:12px; padding:6px 14px 20px; }
+.hm-sideHeader { display:flex; flex-direction:column; gap:8px; padding-bottom:10px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.hm-sideTopRow { display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; }
+.hm-sideTitleGroup { display:flex; align-items:center; gap:7px; min-width:0; flex:1 1 auto; }
+.hm-sideProject { margin:0; font-size:14px; font-weight:600; color:var(--dsw-alias-label-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.hm-sideBadges { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px; color:var(--dsw-alias-label-secondary); }
+.hm-sideChip { appearance:none; border:1px solid var(--dsw-alias-border-l2); border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font:inherit; font-size:11px; padding:2px 8px; display:inline-flex; align-items:center; gap:5px; max-width:100%; cursor:pointer; }
+.hm-sideChip:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.hm-sideChip[data-state="paused"] { border-color:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-border-l2)); color:var(--dsw-alias-state-warn-primary); }
+.hm-sideChip[data-state="active"] { border-color:color-mix(in srgb, var(--dsw-alias-state-done-primary) 45%, var(--dsw-alias-border-l2)); }
+.hm-sideChipMono { font-family:var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.hm-sideRecallCard { border:1px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1)); padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
+.hm-sideRecallList { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; }
+.hm-sideRecallItem { display:flex; flex-direction:column; gap:4px; padding:7px 0; border-top:1px solid var(--dsw-alias-border-l1); }
+.hm-sideRecallItem:first-child { border-top:0; padding-top:2px; }
+.hm-sideRecallItem:last-child { padding-bottom:2px; }
+.hm-sideRecallMeta { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px; color:var(--dsw-alias-label-tertiary); font-variant-numeric:tabular-nums; }
+.hm-sideRecallPreview { margin:0; font-size:12px; line-height:1.5; color:var(--dsw-alias-label-primary); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+.hm-sideFilter { display:flex; align-items:center; gap:6px; height:28px; padding:0 10px; border:1px solid var(--dsw-alias-border-l2); border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-tertiary); }
+.hm-sideFilter:focus-within { border-color:var(--dsw-alias-brand-primary); }
+.hm-sideRowFoot { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.hm-sideCopyBtn { appearance:none; border:0; background:transparent; color:var(--dsw-alias-label-tertiary); font:inherit; font-size:11px; padding:2px 6px; border-radius:6px; cursor:pointer; }
+.hm-sideCopyBtn:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.hm-tabTitleIcon { flex:none; margin-right:6px; vertical-align:-2px; }
+.hm-headerPill { appearance:none; display:inline-flex; align-items:center; gap:5px; height:26px; padding:0 8px; border:1px solid var(--dsw-alias-border-l1); border-radius:7px; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:11px; cursor:pointer; white-space:nowrap; transition:background-color .12s ease, color .12s ease, border-color .12s ease; }
+.hm-headerPill:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); border-color:var(--dsw-alias-border-l2); }
+.hm-headerPill:focus-visible { outline:1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset:2px; }
+.hm-headerPill .hm-dot { width:6px; height:6px; }
+.hm-headerPillLabel { font-variant-numeric:tabular-nums; }
+.hm-toolCard { border:1px solid var(--dsw-alias-border-l1); border-radius:9px; background:var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1)); overflow:hidden; font-size:12px; color:var(--dsw-alias-label-primary); }
+.hm-toolCard[data-state="error"] { border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dsw-alias-border-l1)); }
+.hm-toolHead { appearance:none; width:100%; border:0; background:transparent; color:inherit; font:inherit; padding:7px 10px; display:flex; align-items:center; gap:7px; text-align:left; cursor:pointer; min-width:0; }
+.hm-toolHead:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); }
+.hm-toolHead:disabled { cursor:default; }
+.hm-toolIcon { display:inline-flex; flex:none; color:var(--dsw-alias-label-secondary); }
+.hm-toolTitle { font-weight:500; flex:none; white-space:nowrap; }
+.hm-toolDetail { color:var(--dsw-alias-label-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1 1 auto; min-width:0; }
+.hm-toolRight { margin-left:auto; display:inline-flex; align-items:center; gap:6px; flex:none; color:var(--dsw-alias-label-tertiary); font-size:11px; font-variant-numeric:tabular-nums; }
+.hm-toolBadge { white-space:nowrap; }
+.hm-toolChevron { display:inline-flex; align-items:center; }
+.hm-toolBody { padding:8px 10px 10px; border-top:1px solid var(--dsw-alias-border-l1); display:flex; flex-direction:column; gap:6px; }
+.hm-toolItems { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
+.hm-toolItem { display:flex; flex-direction:column; gap:3px; padding-top:6px; border-top:1px solid var(--dsw-alias-border-l1); }
+.hm-toolItem:first-child { padding-top:0; border-top:0; }
+.hm-toolItemMeta { display:flex; align-items:center; gap:6px; }
+.hm-toolItemText { margin:0; font-size:12px; line-height:1.5; color:var(--dsw-alias-label-secondary); white-space:pre-wrap; overflow-wrap:anywhere; }
 .hm-sectionTitle { margin:0; font-size:13px; font-weight:600; }
 `;
 
@@ -1581,8 +2135,9 @@ var DEFAULT_PAGE_SIZE = 20;
 var PAGED_LISTS = ["personal", "project", "session"];
 var autoUpdateChecked = false;
 var COPY_FEEDBACK_MS = 2e3;
+var ACTION_FEEDBACK_MS = 2500;
 function emptyList() {
-  return { loading: true, error: "", items: [], total: 0, fallback: false };
+  return { loading: true, error: "", items: [], total: 0, allTotal: 0, tags: [], fallback: false };
 }
 function emptyLists() {
   return { personal: emptyList(), project: emptyList(), session: emptyList() };
@@ -2151,11 +2706,16 @@ function MemhubCard(props) {
     ) : null
   );
 }
+function isImeComposing(event) {
+  return event?.isComposing === true || event?.nativeEvent?.isComposing === true || event?.keyCode === 229;
+}
+var UNDO_DELETE_MS = 5e3;
 function useEscapeToClose(open, close) {
   React2.useEffect(() => {
     if (open !== true) return void 0;
     if (typeof document === "undefined") return void 0;
     const onKeyDown = (event) => {
+      if (isImeComposing(event)) return;
       if (event.key === "Escape") close();
     };
     document.addEventListener("keydown", onKeyDown);
@@ -2193,23 +2753,33 @@ function PickerPill(props) {
       selected ? h("span", { className: "hm-menuItemCheck" }, h(Icon, { name: "check", size: 14 })) : null
     );
   });
+  const pillClass = props.fixedScroll === true ? "hm-pill hm-pillFixed" : "hm-pill";
+  const labelClass = props.fixedScroll === true ? "hm-pillLabel hm-pillLabelScroll" : "hm-pillLabel";
+  const pickerClass = props.align === "right" ? "hm-picker hm-pickerRight" : "hm-picker";
+  const onLabelWheel = props.fixedScroll === true ? (event) => {
+    const el = event.currentTarget;
+    if (el && el.scrollWidth > el.clientWidth && Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+      el.scrollLeft += event.deltaY;
+    }
+  } : void 0;
   return h(
     "div",
-    { className: "hm-picker" },
+    { className: pickerClass },
     h(
       "button",
       {
         type: "button",
-        className: "hm-pill",
+        className: pillClass,
         "aria-haspopup": "menu",
         "aria-expanded": open ? "true" : "false",
         "aria-label": props.ariaLabel,
+        title: props.label,
         onClick: () => {
           setOpen((value) => !value);
         }
       },
       h("span", { className: "hm-pillIcon" }, h(Icon, { name: props.icon, size: 15 })),
-      h("span", { className: "hm-pillLabel" }, props.label),
+      h("span", { className: labelClass, onWheel: onLabelWheel }, props.label),
       h("span", { className: "hm-pillChevron" }, h(Icon, { name: "chevronDown", size: 14 }))
     ),
     open ? h(
@@ -2220,27 +2790,35 @@ function PickerPill(props) {
     ) : null
   );
 }
-function FileRow(props) {
+function personalLayerLabel(t, layer) {
+  if (!layer || layer === "l2_fact") return "";
+  const key = `personal.layer.${layer}`;
+  const label = t(key);
+  return label === key ? layer : label;
+}
+function PersonalCard(props) {
   const t = props.t;
+  const item = props.item;
   const [open, setOpen] = React2.useState(false);
   const close = React2.useCallback(() => {
     setOpen(false);
   }, []);
   useEscapeToClose(open, close);
-  const meta = [];
-  if (props.date !== "") meta.push(h("span", { key: "date" }, props.date));
-  if (props.status !== "") meta.push(h("span", { key: "status", className: "hm-fileStatus", role: "status" }, props.status));
   const expanded = props.expanded === true;
+  const bodyText = item.content !== "" ? item.content : t("row.noContent");
+  const tags = asArray(item.tags).slice(0, 4);
+  const layerBadge = personalLayerLabel(t, item.layer);
+  const activeTag = typeof props.activeTag === "string" ? props.activeTag.toLowerCase() : "";
   return h(
     "li",
-    { className: `hm-file${expanded ? " hm-file-open" : ""}` },
+    { className: `hm-pCard${expanded ? " hm-pCard-open" : ""}` },
     h(
       "div",
-      { className: "hm-fileHead" },
+      { className: "hm-pCardHead" },
       h(
         "div",
         {
-          className: "hm-fileMain",
+          className: "hm-pCardMain",
           role: "button",
           tabIndex: 0,
           "aria-expanded": expanded ? "true" : "false",
@@ -2249,18 +2827,13 @@ function FileRow(props) {
             if (typeof props.onToggle === "function") props.onToggle();
           },
           onKeyDown: (event) => {
+            if (isImeComposing(event)) return;
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
             if (typeof props.onToggle === "function") props.onToggle();
           }
         },
-        h("span", { className: "hm-fileIcon", "aria-hidden": "true" }, h(Icon, { name: "file", size: 17 })),
-        h(
-          "div",
-          { className: "hm-fileText" },
-          h("p", { className: "hm-fileTitle", title: props.title }, props.title),
-          meta.length > 0 ? h("p", { className: "hm-fileDate" }, meta) : null
-        )
+        h("p", { className: `hm-pCardText${expanded ? "" : " hm-pCardText-clamp"}` }, bodyText)
       ),
       h(
         "div",
@@ -2291,13 +2864,55 @@ function FileRow(props) {
         ) : null
       )
     ),
-    expanded && typeof props.content === "string" && props.content !== "" ? h("p", { className: "hm-fileBody" }, props.content) : null
+    h(
+      "div",
+      { className: "hm-pCardFoot" },
+      h(
+        "div",
+        { className: "hm-pCardTags" },
+        tags.map((tag) => h("button", {
+          key: tag,
+          type: "button",
+          className: "hm-pTag",
+          "data-active": activeTag === tag.toLowerCase() ? "true" : "false",
+          onClick: () => {
+            if (typeof props.onSelectTag === "function") props.onSelectTag(tag);
+          }
+        }, tag)),
+        layerBadge !== "" ? h("span", { className: "hm-pLayerTag" }, layerBadge) : null,
+        props.explained === true ? h("button", {
+          type: "button",
+          className: "hm-whyChip",
+          title: t("personal.recalledWhy"),
+          onClick: () => {
+            if (typeof props.onWhy === "function") props.onWhy();
+          }
+        }, t("personal.recalledBadge")) : null
+      ),
+      h(
+        "div",
+        { className: "hm-pCardMeta" },
+        props.date !== "" ? h("span", null, props.date) : null,
+        props.status !== "" ? h("span", { className: "hm-fileStatus", role: "status" }, props.status) : null
+      )
+    )
   );
 }
 function SettingsSection(props) {
   const t = typeof props.t === "function" ? props.t : typeof props.translate === "function" ? props.translate : (key) => key;
   useLocaleSubscription(props);
   const [tab, setTab] = React2.useState("personal");
+  const [workspaceView, setWorkspaceView] = React2.useState("project");
+  const [bridgeTab, setBridgeTab] = React2.useState("bridge");
+  const [personalTag, setPersonalTag] = React2.useState("");
+  const [personalRecalledOnly, setPersonalRecalledOnly] = React2.useState(false);
+  const [profileExpanded, setProfileExpanded] = React2.useState(false);
+  const [addOpen, setAddOpen] = React2.useState(false);
+  const [addDraft, setAddDraft] = React2.useState("");
+  const [addBusy, setAddBusy] = React2.useState(false);
+  const [addError, setAddError] = React2.useState("");
+  const [addSuccess, setAddSuccess] = React2.useState(false);
+  const addSuccessTimer = React2.useRef(null);
   const [status, setStatus] = React2.useState(null);
   const [statusLoading, setStatusLoading] = React2.useState(true);
   const [statusError, setStatusError] = React2.useState("");
@@ -2318,6 +2933,10 @@ function SettingsSection(props) {
   const [savedId, setSavedId] = React2.useState("");
   const [rowError, setRowError] = React2.useState(null);
   const [deleteTarget, setDeleteTarget] = React2.useState(null);
+  const [pendingDelete, setPendingDelete] = React2.useState(null);
+  const pendingDeleteRef = React2.useRef(null);
+  const [undoError, setUndoError] = React2.useState("");
+  const searchInputRef = React2.useRef(null);
   const [forgetTarget, setForgetTarget] = React2.useState(null);
   const [forgetting, setForgetting] = React2.useState(false);
   const [forgetError, setForgetError] = React2.useState("");
@@ -2330,7 +2949,9 @@ function SettingsSection(props) {
   const [dupeError, setDupeError] = React2.useState("");
   const [permissions, setPermissions] = React2.useState(null);
   const [captureBusy, setCaptureBusy] = React2.useState(false);
+  const [captureSaved, setCaptureSaved] = React2.useState(false);
   const [captureError, setCaptureError] = React2.useState("");
+  const captureSavedTimer = React2.useRef(null);
   const [purgeOpen, setPurgeOpen] = React2.useState(false);
   const [eraseOpen, setEraseOpen] = React2.useState(false);
   const [eraseText, setEraseText] = React2.useState("");
@@ -2338,6 +2959,7 @@ function SettingsSection(props) {
   const [eraseUsage, setEraseUsage] = React2.useState(null);
   const [eraseError, setEraseError] = React2.useState("");
   const [snapshotBusy, setSnapshotBusy] = React2.useState("");
+  const [snapshotSaved, setSnapshotSaved] = React2.useState(false);
   const [snapshotNotice, setSnapshotNotice] = React2.useState("");
   const [snapshotExportedPath, setSnapshotExportedPath] = React2.useState("");
   const [snapshotPathCopied, setSnapshotPathCopied] = React2.useState(false);
@@ -2346,8 +2968,16 @@ function SettingsSection(props) {
   const [snapshotPath, setSnapshotPath] = React2.useState("");
   const [snapshotMerge, setSnapshotMerge] = React2.useState(false);
   const [snapshotItems, setSnapshotItems] = React2.useState([]);
+  const [snapshotDir, setSnapshotDir] = React2.useState("");
   const [snapshotLoading, setSnapshotLoading] = React2.useState(false);
+  const [snapshotRowCopied, setSnapshotRowCopied] = React2.useState("");
+  const [dataDirCopied, setDataDirCopied] = React2.useState(false);
+  const [selectedRecallDay, setSelectedRecallDay] = React2.useState("");
+  const [selectedWriteDay, setSelectedWriteDay] = React2.useState("");
   const snapshotCopyTimer = React2.useRef(null);
+  const snapshotSavedTimer = React2.useRef(null);
+  const snapshotRowCopyTimer = React2.useRef(null);
+  const dataDirCopyTimer = React2.useRef(null);
   const [narratives, setNarratives] = React2.useState({ items: [], error: "" });
   const [profileState, setProfileState] = React2.useState({ data: null, error: "" });
   const [purgeText, setPurgeText] = React2.useState("");
@@ -2361,10 +2991,16 @@ function SettingsSection(props) {
   const [deleting, setDeleting] = React2.useState(false);
   const [deleteError, setDeleteError] = React2.useState("");
   const [diagOpen, setDiagOpen] = React2.useState(false);
+  const [diagRawOpen, setDiagRawOpen] = React2.useState(false);
+  const [diagCopied, setDiagCopied] = React2.useState(false);
+  const diagCopyTimer = React2.useRef(null);
   const [engine, setEngine] = React2.useState(null);
+  const [engineBaseline, setEngineBaseline] = React2.useState(null);
+  const [engineAdvancedOpen, setEngineAdvancedOpen] = React2.useState(false);
   const [engineBusy, setEngineBusy] = React2.useState(false);
   const [engineError, setEngineError] = React2.useState("");
   const [engineSaved, setEngineSaved] = React2.useState(false);
+  const engineSavedTimer = React2.useRef(null);
   const [engineOpen, setEngineOpen] = React2.useState(false);
   const [projects, setProjects] = React2.useState(emptyPicker);
   const [projectChoice, setProjectChoice] = React2.useState(null);
@@ -2377,6 +3013,18 @@ function SettingsSection(props) {
   const [installing, setInstalling] = React2.useState(false);
   const [installResult, setInstallResult] = React2.useState(null);
   const [masterError, setMasterError] = React2.useState("");
+  const [backendBusy, setBackendBusy] = React2.useState(false);
+  const [backendSavedMode, setBackendSavedMode] = React2.useState("");
+  const [backendError, setBackendError] = React2.useState("");
+  const [rechecking, setRechecking] = React2.useState(false);
+  const [recheckDone, setRecheckDone] = React2.useState(false);
+  const [recheckNotice, setRecheckNotice] = React2.useState(null);
+  const [manualRefreshing, setManualRefreshing] = React2.useState(false);
+  const [refreshDone, setRefreshDone] = React2.useState(false);
+  const [bridgeCleanupOpen, setBridgeCleanupOpen] = React2.useState(false);
+  const backendSavedTimer = React2.useRef(null);
+  const recheckDoneTimer = React2.useRef(null);
+  const refreshDoneTimer = React2.useRef(null);
   const [copiedId, setCopiedId] = React2.useState("");
   const [copyFailedId, setCopyFailedId] = React2.useState("");
   const savedTimer = React2.useRef(null);
@@ -2385,11 +3033,47 @@ function SettingsSection(props) {
   const refresh = React2.useCallback(() => {
     setRefreshTick((value) => value + 1);
   }, []);
+  const triggerManualRefresh = React2.useCallback(async () => {
+    if (manualRefreshing) return;
+    setManualRefreshing(true);
+    setRefreshDone(false);
+    if (refreshDoneTimer.current !== null) {
+      clearTimeout(refreshDoneTimer.current);
+      refreshDoneTimer.current = null;
+    }
+    try {
+      const data = await api.readStatus();
+      if (data) setStatus(data);
+      setStatusError("");
+      setRefreshTick((value) => value + 1);
+      setRefreshDone(true);
+      refreshDoneTimer.current = setTimeout(() => {
+        refreshDoneTimer.current = null;
+        setRefreshDone(false);
+      }, 1800);
+    } catch {
+      setRefreshTick((value) => value + 1);
+    } finally {
+      setManualRefreshing(false);
+    }
+  }, [manualRefreshing]);
+  const patchEngine = (patch) => {
+    if (engineSaved) {
+      setEngineSaved(false);
+      if (engineSavedTimer.current !== null) {
+        clearTimeout(engineSavedTimer.current);
+        engineSavedTimer.current = null;
+      }
+    }
+    setEngine((prev) => prev === null ? prev : { ...prev, ...patch });
+  };
   React2.useEffect(() => {
     if (engine !== null) return;
     const model = status?.model;
     if (!model) return;
-    setEngine({
+    const emb = status?.embedding ?? {};
+    const embMode = emb.mode === "remote" ? "remote" : "local";
+    const seeded = {
       provider: model.provider ?? "",
       model: model.model ?? "",
       maxTokens: model.maxTokens ?? 4096,
@@ -2399,15 +3083,39 @@ function SettingsSection(props) {
       concurrency: status?.captureSettings?.concurrency ?? 2,
       maxPerDrain: status?.captureSettings?.maxPerDrain ?? 8,
       maxAttempts: status?.captureSettings?.maxAttempts ?? 20,
-      disableReasoning: model.disableReasoning !== false
-    });
+      disableReasoning: model.disableReasoning !== false,
+      embeddingMode: embMode,
+      embeddingBaseURL: typeof emb.baseURL === "string" ? emb.baseURL : "",
+      embeddingModel: typeof emb.model === "string" ? emb.model : "",
+      embeddingDims: Number(emb.dims) > 0 ? Number(emb.dims) : embMode === "remote" ? 1536 : 384,
+      embeddingApiKey: "",
+      embeddingHasApiKey: emb.hasApiKey === true
+    };
+    setEngine(seeded);
+    setEngineBaseline(seeded);
   }, [engine, status]);
   const saveEngine = async () => {
     if (engine === null || engineBusy) return;
+    const embMode = engine.embeddingMode === "remote" ? "remote" : "local";
+    const embBaseURL = String(engine.embeddingBaseURL ?? "").trim();
+    const embModel = String(engine.embeddingModel ?? "").trim();
+    const embApiKey = String(engine.embeddingApiKey ?? "").trim();
+    const embDims = Math.max(64, Math.min(8192, Math.trunc(Number(engine.embeddingDims) || 1536)));
+    if (embMode === "remote" && (embBaseURL === "" || embModel === "")) {
+      setEngineError(t("engine.embeddingRequired"));
+      return;
+    }
     setEngineBusy(true);
     setEngineError("");
     setEngineSaved(false);
     try {
+      const embeddingPatch = embMode === "remote" ? {
+        mode: "remote",
+        baseURL: embBaseURL,
+        model: embModel,
+        dims: embDims,
+        ...embApiKey !== "" ? { apiKey: embApiKey } : {}
+      } : { mode: "local" };
       await api.setSettings({
         llm: {
           source: "dsh",
@@ -2418,6 +3126,7 @@ function SettingsSection(props) {
           timeoutMs: Number(engine.timeoutMs) || 18e4,
           disableReasoning: engine.disableReasoning !== false
         },
+        embedding: embeddingPatch,
         recall: { halfLifeDays: Number(engine.halfLifeDays) || 30 },
         capture: {
           concurrency: Number(engine.concurrency) || 1,
@@ -2425,7 +3134,24 @@ function SettingsSection(props) {
           maxAttempts: Number(engine.maxAttempts) || 20
         }
       });
+      const nextBaseline = {
+        ...engine,
+        embeddingBaseURL: embBaseURL,
+        embeddingModel: embModel,
+        embeddingDims: embDims,
+        embeddingApiKey: "",
+        embeddingHasApiKey: embApiKey !== "" ? true : engine.embeddingHasApiKey
+      };
+      if (embApiKey !== "") {
+        setEngine((prev) => prev === null ? prev : { ...prev, embeddingApiKey: "", embeddingHasApiKey: true });
+      }
+      setEngineBaseline(nextBaseline);
       setEngineSaved(true);
+      if (engineSavedTimer.current !== null) clearTimeout(engineSavedTimer.current);
+      engineSavedTimer.current = setTimeout(() => {
+        engineSavedTimer.current = null;
+        setEngineSaved(false);
+      }, ACTION_FEEDBACK_MS);
       refresh();
     } catch (error) {
       setEngineError(String(error?.message ?? error));
@@ -2438,6 +3164,23 @@ function SettingsSection(props) {
     if (savedTimer.current !== null) clearTimeout(savedTimer.current);
     if (copyTimer.current !== null) clearTimeout(copyTimer.current);
     if (snapshotCopyTimer.current !== null) clearTimeout(snapshotCopyTimer.current);
+    if (snapshotSavedTimer.current !== null) clearTimeout(snapshotSavedTimer.current);
+    if (engineSavedTimer.current !== null) clearTimeout(engineSavedTimer.current);
+    if (backendSavedTimer.current !== null) clearTimeout(backendSavedTimer.current);
+    if (recheckDoneTimer.current !== null) clearTimeout(recheckDoneTimer.current);
+    if (refreshDoneTimer.current !== null) clearTimeout(refreshDoneTimer.current);
+    if (captureSavedTimer.current !== null) clearTimeout(captureSavedTimer.current);
+    if (addSuccessTimer.current !== null) clearTimeout(addSuccessTimer.current);
+    if (diagCopyTimer.current !== null) clearTimeout(diagCopyTimer.current);
+    if (snapshotRowCopyTimer.current !== null) clearTimeout(snapshotRowCopyTimer.current);
+    if (dataDirCopyTimer.current !== null) clearTimeout(dataDirCopyTimer.current);
+    const pending = pendingDeleteRef.current;
+    if (pending !== null) {
+      pendingDeleteRef.current = null;
+      if (pending.timer !== null) clearTimeout(pending.timer);
+      void api.delete({ tier: pending.tier, id: pending.id }).catch(() => {
+      });
+    }
   }, []);
   React2.useEffect(() => {
     let cancelled = false;
@@ -2472,6 +3215,79 @@ function SettingsSection(props) {
   const projectKey = typeof projectChoice === "string" && projectChoice !== "" ? projectChoice : statusProjectKey;
   const sessionFilter = typeof sessionChoice === "string" ? sessionChoice : "";
   const masterOff = status?.enabled === false;
+  const backend = status?.backend ?? null;
+  const bridgeMode = backend?.active === "memhub";
+  const changeBackendMode = async (mode) => {
+    if (backendBusy) return;
+    setBackendBusy(true);
+    setBackendError("");
+    setBackendSavedMode("");
+    setRecheckNotice(null);
+    if (backendSavedTimer.current !== null) {
+      clearTimeout(backendSavedTimer.current);
+      backendSavedTimer.current = null;
+    }
+    try {
+      await api.setSettings({ backend: { mode } });
+      setBackendSavedMode(mode);
+      backendSavedTimer.current = setTimeout(() => {
+        backendSavedTimer.current = null;
+        setBackendSavedMode("");
+      }, ACTION_FEEDBACK_MS);
+      refresh();
+    } catch (error) {
+      setBackendError(errorMessage(error));
+    } finally {
+      setBackendBusy(false);
+    }
+  };
+  const recheckBridge = React2.useCallback(async () => {
+    if (rechecking) return;
+    setRechecking(true);
+    setRecheckDone(false);
+    setBackendError("");
+    if (recheckDoneTimer.current !== null) {
+      clearTimeout(recheckDoneTimer.current);
+      recheckDoneTimer.current = null;
+    }
+    try {
+      const data = await api.readStatus();
+      setStatus(data ?? null);
+      setStatusError("");
+      setStatusLoading(false);
+      const nextBackend = data?.backend ?? null;
+      const nextBroker = nextBackend?.broker ?? null;
+      const stamp = (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      if (nextBackend?.active !== "memhub") {
+        setRecheckNotice(null);
+      } else if (nextBroker?.ok === true) {
+        setRecheckNotice({
+          ok: true,
+          text: t("bridge.recheckedOk", {
+            port: nextBroker?.port ? ` :${nextBroker.port}` : "",
+            time: stamp
+          })
+        });
+      } else {
+        setRecheckNotice({
+          ok: false,
+          text: t("bridge.recheckedOffline", { time: stamp })
+        });
+      }
+      setRecheckDone(true);
+      recheckDoneTimer.current = setTimeout(() => {
+        recheckDoneTimer.current = null;
+        setRecheckDone(false);
+      }, ACTION_FEEDBACK_MS);
+    } catch (error) {
+      setRecheckNotice({
+        ok: false,
+        text: t("bridge.recheckedError", { message: errorMessage(error) })
+      });
+    } finally {
+      setRechecking(false);
+    }
+  }, [rechecking, t]);
   React2.useEffect(() => {
     if (masterOff || autoUpdateChecked) return void 0;
     autoUpdateChecked = true;
@@ -2482,6 +3298,7 @@ function SettingsSection(props) {
         latest: typeof data.latest === "string" ? data.latest : "",
         behind: data.behind === true,
         url: typeof data.url === "string" ? data.url : "",
+        notes: typeof data.notes === "string" ? data.notes : "",
         error: typeof data.error === "string" ? data.error : ""
       });
     }).catch(() => {
@@ -2499,7 +3316,7 @@ function SettingsSection(props) {
     };
   }, [query]);
   React2.useEffect(() => {
-    if (masterOff) return void 0;
+    if (masterOff || bridgeMode) return void 0;
     let cancelled = false;
     setProjects((prev) => ({ ...prev, loading: true, error: "" }));
     api.projects().then((data) => {
@@ -2515,9 +3332,9 @@ function SettingsSection(props) {
     return () => {
       cancelled = true;
     };
-  }, [refreshTick, masterOff]);
+  }, [refreshTick, masterOff, bridgeMode]);
   React2.useEffect(() => {
-    if (masterOff || tab !== "personal") return void 0;
+    if (masterOff || bridgeMode || tab !== "personal") return void 0;
     let cancelled = false;
     void api.profile().then((data) => {
       if (!cancelled) setProfileState({ data: data?.profile ?? null, error: "" });
@@ -2527,9 +3344,9 @@ function SettingsSection(props) {
     return () => {
       cancelled = true;
     };
-  }, [tab, masterOff, refreshTick]);
+  }, [tab, masterOff, bridgeMode, refreshTick]);
   React2.useEffect(() => {
-    if (masterOff || tab !== "project") return void 0;
+    if (masterOff || bridgeMode || tab !== "project") return void 0;
     if (projectKey === "") {
       setSessions({ loading: false, error: "", items: [] });
       return void 0;
@@ -2547,51 +3364,43 @@ function SettingsSection(props) {
     return () => {
       cancelled = true;
     };
-  }, [tab, projectKey, refreshTick, masterOff]);
+  }, [tab, projectKey, refreshTick, masterOff, bridgeMode]);
   const listRequest = (key, extra) => {
     const { page, size } = paging[key];
     const request2 = { limit: size, offset: (page - 1) * size, ...extra };
     return searchQuery === "" ? api.list(request2) : api.list({ ...request2, query: searchQuery });
   };
   React2.useEffect(() => {
-    if (masterOff || tab !== "personal") return void 0;
+    if (masterOff || bridgeMode || tab !== "personal") return void 0;
     let cancelled = false;
     setLists((prev) => ({ ...prev, personal: { ...prev.personal, loading: true, error: "", fallback: false } }));
     void (async () => {
       try {
-        const data = await listRequest("personal", { tier: "personal" });
+        const extra = personalTag !== "" ? { tier: "personal", tag: personalTag } : { tier: "personal" };
+        const data = await listRequest("personal", extra);
         if (cancelled) return;
         const items = asArray(data?.items).map(normalizeItem);
+        const tags = asArray(data?.tags).filter((entry) => entry && typeof entry.tag === "string" && entry.tag.trim() !== "").map((entry) => ({ tag: entry.tag.trim(), count: asNumber(entry.count, 1) }));
+        const total = asNumber(data?.total, items.length);
+        const allTotal = asNumber(data?.allTotal, total);
         setLists((prev) => ({
           ...prev,
-          personal: { loading: false, error: "", items, total: asNumber(data?.total, items.length), fallback: false }
+          personal: { loading: false, error: "", items, total, allTotal, tags, fallback: false }
         }));
       } catch (error) {
         if (cancelled) return;
         setLists((prev) => ({
           ...prev,
-          personal: { loading: false, error: errorMessage(error), items: [], total: 0, fallback: false }
+          personal: { loading: false, error: errorMessage(error), items: [], total: 0, allTotal: 0, tags: [], fallback: false }
         }));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [tab, masterOff, searchQuery, refreshTick, paging.personal]);
+  }, [tab, masterOff, bridgeMode, searchQuery, personalTag, refreshTick, paging.personal]);
   React2.useEffect(() => {
-    if (masterOff || tab !== "personal") return void 0;
-    let cancelled = false;
-    void api.profile().then((data) => {
-      if (!cancelled) setProfileState({ data: data?.profile ?? null, error: "" });
-    }).catch((error) => {
-      if (!cancelled) setProfileState({ data: null, error: errorMessage(error) });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [tab, masterOff, refreshTick]);
-  React2.useEffect(() => {
-    if (masterOff || tab !== "project") return void 0;
+    if (masterOff || bridgeMode || tab !== "project") return void 0;
     let cancelled = false;
     const scope = projectKey === "" ? {} : { projectKey };
     setLists((prev) => ({ ...prev, project: { ...prev.project, loading: true, error: "", fallback: false } }));
@@ -2615,21 +3424,9 @@ function SettingsSection(props) {
     return () => {
       cancelled = true;
     };
-  }, [tab, masterOff, searchQuery, refreshTick, projectKey, paging.project]);
+  }, [tab, masterOff, bridgeMode, searchQuery, refreshTick, projectKey, paging.project]);
   React2.useEffect(() => {
-    if (masterOff || tab !== "personal") return void 0;
-    let cancelled = false;
-    void api.profile().then((data) => {
-      if (!cancelled) setProfileState({ data: data?.profile ?? null, error: "" });
-    }).catch((error) => {
-      if (!cancelled) setProfileState({ data: null, error: errorMessage(error) });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [tab, masterOff, refreshTick]);
-  React2.useEffect(() => {
-    if (masterOff || tab !== "project") return void 0;
+    if (masterOff || bridgeMode || tab !== "project") return void 0;
     let cancelled = false;
     const scope = projectKey === "" ? {} : { projectKey };
     setLists((prev) => ({ ...prev, session: { ...prev.session, loading: true, error: "", fallback: false } }));
@@ -2653,7 +3450,7 @@ function SettingsSection(props) {
     return () => {
       cancelled = true;
     };
-  }, [tab, masterOff, searchQuery, refreshTick, projectKey, sessionFilter, paging.session]);
+  }, [tab, masterOff, bridgeMode, searchQuery, refreshTick, projectKey, sessionFilter, paging.session]);
   React2.useEffect(() => {
     if (masterOff) return void 0;
     let cancelled = false;
@@ -2758,6 +3555,112 @@ function SettingsSection(props) {
       setSavingId("");
     }
   };
+  const commitPendingDelete = React2.useCallback(async (pending) => {
+    if (pending === null || pending === void 0) return;
+    if (pending.timer !== null) clearTimeout(pending.timer);
+    if (pendingDeleteRef.current?.id === pending.id && pendingDeleteRef.current?.tier === pending.tier) {
+      pendingDeleteRef.current = null;
+      setPendingDelete(null);
+    }
+    try {
+      await api.delete({ tier: pending.tier, id: pending.id });
+      setRefreshTick((value) => value + 1);
+    } catch (error) {
+      setLists((prev) => {
+        const list = prev[pending.tier];
+        if (!list || list.items.some((entry) => entry.id === pending.item.id)) return prev;
+        const nextItems = list.items.slice();
+        const idx = Math.max(0, Math.min(pending.index, nextItems.length));
+        nextItems.splice(idx, 0, pending.item);
+        return {
+          ...prev,
+          [pending.tier]: {
+            ...list,
+            items: nextItems,
+            total: list.total + 1,
+            ...pending.tier === "personal" ? { allTotal: asNumber(list.allTotal, list.total) + 1 } : {}
+          }
+        };
+      });
+      setUndoError(t("row.deleteFailed", { message: errorMessage(error) }));
+    }
+  }, [t]);
+  const queueDelete = (tier, item) => {
+    if (masterOff || !item || item.id === "") return;
+    const existing = pendingDeleteRef.current;
+    if (existing !== null) {
+      void commitPendingDelete(existing);
+    }
+    setUndoError("");
+    const currentItems = lists[tier]?.items ?? [];
+    const index = Math.max(0, currentItems.findIndex((entry2) => entry2.id === item.id));
+    setLists((prev) => {
+      const list = prev[tier];
+      if (!list) return prev;
+      const items = list.items.filter((entry2) => entry2.id !== item.id);
+      return {
+        ...prev,
+        [tier]: {
+          ...list,
+          items,
+          total: Math.max(0, list.total - 1),
+          ...tier === "personal" ? { allTotal: Math.max(0, asNumber(list.allTotal, list.total) - 1) } : {}
+        }
+      };
+    });
+    const entry = { tier, id: item.id, item, index, timer: null };
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      void commitPendingDelete(entry);
+    }, UNDO_DELETE_MS);
+    pendingDeleteRef.current = entry;
+    setPendingDelete(entry);
+  };
+  const undoPendingDelete = () => {
+    const pending = pendingDeleteRef.current;
+    if (pending === null) return;
+    pendingDeleteRef.current = null;
+    if (pending.timer !== null) clearTimeout(pending.timer);
+    setPendingDelete(null);
+    setUndoError("");
+    setLists((prev) => {
+      const list = prev[pending.tier];
+      if (!list || list.items.some((entry) => entry.id === pending.item.id)) return prev;
+      const nextItems = list.items.slice();
+      const idx = Math.max(0, Math.min(pending.index, nextItems.length));
+      nextItems.splice(idx, 0, pending.item);
+      return {
+        ...prev,
+        [pending.tier]: {
+          ...list,
+          items: nextItems,
+          total: list.total + 1,
+          ...pending.tier === "personal" ? { allTotal: asNumber(list.allTotal, list.total) + 1 } : {}
+        }
+      };
+    });
+  };
+  React2.useEffect(() => {
+    if (typeof document === "undefined") return void 0;
+    if (masterOff || bridgeMode || tab !== "personal" && tab !== "project") return void 0;
+    const onKeyDown = (event) => {
+      if (isImeComposing(event)) return;
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const active = document.activeElement;
+      const tag = active?.tagName ? String(active.tagName).toUpperCase() : "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active?.isContentEditable === true) return;
+      if (forgetTarget !== null || dupeOpen || why !== null || purgeOpen || eraseOpen || snapshotOpen) return;
+      const input = searchInputRef.current;
+      if (input !== null && typeof input.focus === "function") {
+        event.preventDefault();
+        input.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [masterOff, bridgeMode, tab, forgetTarget, dupeOpen, why, purgeOpen, eraseOpen, snapshotOpen]);
   const confirmDelete = async () => {
     if (deleteTarget === null || deleting || masterOff) return;
     setDeleting(true);
@@ -2809,6 +3712,15 @@ function SettingsSection(props) {
       setPermissions({
         disabledCaptureProjects: asArray(settings?.permissions?.disabledCaptureProjects).filter((key) => typeof key === "string" && key !== "")
       });
+      const savedSizes = settings?.ui?.pageSizes;
+      if (savedSizes && typeof savedSizes === "object") {
+        const validSize = (val) => PAGE_SIZES.includes(Number(val)) ? Number(val) : null;
+        setPaging((prev) => ({
+          personal: { ...prev.personal, size: validSize(savedSizes.personal) ?? prev.personal.size },
+          project: { ...prev.project, size: validSize(savedSizes.project) ?? prev.project.size },
+          session: { ...prev.session, size: validSize(savedSizes.session) ?? prev.session.size }
+        }));
+      }
     }).catch(() => {
       if (cancelled) return;
       setPermissions({ disabledCaptureProjects: [] });
@@ -2823,13 +3735,23 @@ function SettingsSection(props) {
     if (captureBusy || projectKey === "") return;
     const updated = next ? captureKeys.includes(projectKey) ? captureKeys : [...captureKeys, projectKey] : captureKeys.filter((key) => key !== projectKey);
     setCaptureBusy(true);
+    setCaptureSaved(false);
     setCaptureError("");
+    if (captureSavedTimer.current !== null) {
+      clearTimeout(captureSavedTimer.current);
+      captureSavedTimer.current = null;
+    }
     try {
       const data = await api.setSettings({ permissions: { disabledCaptureProjects: updated } });
       const saved = data?.settings?.permissions?.disabledCaptureProjects;
       setPermissions({
         disabledCaptureProjects: Array.isArray(saved) ? saved.filter((key) => typeof key === "string" && key !== "") : updated
       });
+      setCaptureSaved(true);
+      captureSavedTimer.current = setTimeout(() => {
+        captureSavedTimer.current = null;
+        setCaptureSaved(false);
+      }, COPY_FEEDBACK_MS);
     } catch (error) {
       setCaptureError(errorMessage(error));
     } finally {
@@ -2948,10 +3870,11 @@ function SettingsSection(props) {
         latest: typeof data?.latest === "string" ? data.latest : "",
         behind: data?.behind === true,
         url: typeof data?.url === "string" ? data.url : "",
+        notes: typeof data?.notes === "string" ? data.notes : "",
         error: typeof data?.error === "string" ? data.error : ""
       });
     } catch (error) {
-      setUpdateResult({ current: "", latest: "", behind: false, url: "", error: errorMessage(error) });
+      setUpdateResult({ current: "", latest: "", behind: false, url: "", notes: "", error: errorMessage(error) });
     } finally {
       setChecking(false);
     }
@@ -2997,8 +3920,7 @@ function SettingsSection(props) {
         label: t("row.delete"),
         danger: true,
         onSelect: () => {
-          setDeleteError("");
-          setDeleteTarget({ tier, id: item.id });
+          queueDelete(tier, item);
         }
       });
       actions.push({
@@ -3019,6 +3941,43 @@ function SettingsSection(props) {
     if (dupeNotice && dupeScan !== null && dupeScan.total === 0) return t("dupes.none");
     return "";
   };
+  const renderHeaderMeta = () => {
+    if (masterOff) {
+      return h(
+        "div",
+        { className: "hm-headerMeta" },
+        h(ui.StateDot, { state: "idle" }),
+        h("span", null, t("header.paused"))
+      );
+    }
+    if (bridgeMode) {
+      const broker = backend?.broker ?? null;
+      const ok = broker?.ok === true;
+      const port = broker?.port ? ` :${broker.port}` : "";
+      return h(
+        "div",
+        { className: "hm-headerMeta" },
+        h(ui.StateDot, { state: ok ? "done" : broker?.running === true ? "warning" : "error" }),
+        h("span", null, t("backend.active.memhub")),
+        h("span", { className: "hm-headerSep", "aria-hidden": "true" }, "·"),
+        h("span", null, ok ? `${t("diag.ready")}${port}` : t("bridge.offline"))
+      );
+    }
+    const modelName = status?.model?.model || status?.model?.dshDefault?.model || "";
+    const parts = [
+      h(ui.StateDot, { key: "dot", state: dotState(sidecar?.state) }),
+      h("span", { key: "state" }, sidecarStateLabel(t, sidecar)),
+      h("span", { key: "sep1", className: "hm-headerSep", "aria-hidden": "true" }, "·"),
+      h("span", { key: "mode" }, t("backend.active.local"))
+    ];
+    if (modelName !== "") {
+      parts.push(
+        h("span", { key: "sep2", className: "hm-headerSep", "aria-hidden": "true" }, "·"),
+        h("span", { key: "model", className: "hm-mono" }, modelName)
+      );
+    }
+    return h("div", { className: "hm-headerMeta" }, parts);
+  };
   const renderHeader = () => h(
     "header",
     { className: "hm-header" },
@@ -3029,7 +3988,7 @@ function SettingsSection(props) {
         "div",
         null,
         h("h1", { className: "hm-title" }, t("section.title")),
-        h("p", { className: "hm-subtitle" }, t("section.subtitle"))
+        renderHeaderMeta()
       )
     ),
     h(
@@ -3047,31 +4006,79 @@ function SettingsSection(props) {
   const renderSidecarBanner = () => {
     if (masterOff) return null;
     if (statusLoading && status === null) return null;
+    if (bridgeMode) {
+      const broker = backend?.broker ?? null;
+      if (broker?.ok === true && statusError === "") return null;
+      const code = broker?.errorCode || "broker_unavailable";
+      const body2 = statusError !== "" ? t("banner.error", { message: statusError }) : code === "host_credential_unavailable" || code === "host_authorization_required" ? t("bridge.banner.authBody") : t("bridge.banner.offlineBody");
+      return h(
+        "section",
+        { className: "hm-banner", role: "status" },
+        h(
+          "div",
+          { key: "text", className: "hm-bannerText" },
+          h("strong", null, t("bridge.banner.title")),
+          h("p", null, body2)
+        ),
+        h(
+          "div",
+          { key: "actions", className: "hm-bannerActions" },
+          h(ui.Button, {
+            key: "recheck",
+            size: "sm",
+            variant: "primary",
+            disabled: rechecking || backendBusy,
+            onClick: () => {
+              void recheckBridge();
+            }
+          }, rechecking ? t("bridge.rechecking") : t("bridge.recheck")),
+          h(ui.Button, {
+            key: "local",
+            size: "sm",
+            variant: "outline",
+            disabled: backendBusy,
+            onClick: () => {
+              void changeBackendMode("local");
+            }
+          }, t("bridge.switchLocal"))
+        )
+      );
+    }
     if (sidecarReady && statusError === "") return null;
-    const title = sidecar?.state === "installing" && sidecar?.venvReady === true ? t("banner.upgrading.title") : t("banner.notReady.title");
-    const body = statusError !== "" ? t("banner.error", { message: statusError }) : sidecar?.state === "installing" && sidecar?.venvReady === true ? t("banner.upgrading.body", { target: sidecar?.targetSdkVersion || "" }) : t("banner.notReady.body", { state: sidecarStateLabel(t, sidecar) });
-    const children = [
-      h(
-        "div",
-        { key: "text", className: "hm-bannerText" },
-        h("strong", null, title),
-        h("p", null, body),
-        sidecar?.lastError ? h("p", { className: "hm-error" }, t("banner.lastError", { message: sidecar.lastError })) : null,
-        startError !== "" ? h("p", { className: "hm-error" }, startError) : null
-      )
-    ];
+    const isUpgrading = sidecar?.state === "installing" && sidecar?.venvReady === true;
+    const isStarting = starting || sidecar?.state === "starting";
+    const isError = statusError !== "" || sidecar?.state === "error";
+    const title = isUpgrading ? t("banner.upgrading.title") : isStarting ? t("banner.startingTitle") : isError ? t("banner.errorTitle") : t("banner.notReady.title");
+    const body = statusError !== "" ? t("banner.error", { message: statusError }) : isUpgrading ? t("banner.upgrading.body", { target: sidecar?.targetSdkVersion || "" }) : isStarting ? t("banner.startingBody") : t("banner.notReady.body", { state: sidecarStateLabel(t, sidecar) });
+    const bannerClass = `hm-banner hm-bannerInline${isError ? " hm-bannerError" : isStarting || isUpgrading ? " hm-bannerCalm" : ""}`;
     const actions = [h(ui.Button, {
       key: "start",
       size: "sm",
-      variant: "primary",
-      disabled: starting,
+      variant: isError ? "primary" : "outline",
+      disabled: isStarting || isUpgrading,
       onClick: startSidecar
-    }, starting ? t("banner.starting") : t("banner.start"))];
+    }, isStarting ? t("banner.starting") : isError ? t("banner.restart") : t("banner.start"))];
     if (statusError !== "") {
       actions.push(h(ui.Button, { key: "retry", size: "sm", variant: "outline", onClick: refresh }, t("common.retry")));
     }
-    children.push(h("div", { key: "actions", className: "hm-bannerActions" }, actions));
-    return h("section", { className: "hm-banner", role: "status" }, children);
+    return h(
+      "section",
+      { className: bannerClass, role: "status" },
+      h(
+        "div",
+        { key: "text", className: "hm-bannerText" },
+        h(
+          "div",
+          { className: "hm-bannerTitleRow" },
+          h(ui.StateDot, { state: isError ? "error" : isStarting || isUpgrading ? "ongoing" : "idle" }),
+          h("strong", null, title)
+        ),
+        h("p", null, body),
+        sidecar?.lastError ? h("p", { className: "hm-error" }, t("banner.lastError", { message: sidecar.lastError })) : null,
+        startError !== "" ? h("p", { className: "hm-error" }, startError) : null
+      ),
+      h("div", { key: "actions", className: "hm-bannerActions" }, actions)
+    );
   };
   const workspaceLabel = () => {
     const active = projects.items.find((item) => item.key === projectKey) ?? null;
@@ -3082,51 +4089,56 @@ function SettingsSection(props) {
     return projectKey !== "" ? shortId(projectKey) : t("project.none");
   };
   const renderWorkspaceBar = () => h(
-    "div",
-    { className: "hm-projectBar" },
-    h(PickerPill, {
-      t,
-      icon: "folder",
-      label: workspaceLabel(),
-      title: t("project.workspace"),
-      ariaLabel: t("project.select"),
-      emptyText: t("project.empty"),
-      items: projects.items.map((project) => ({
-        key: project.key,
-        title: project.title !== "" ? project.title : shortId(project.key)
-      })),
-      selected: projectKey,
-      onSelect: (key) => {
-        setProjectChoice(key);
-        setSessionChoice(null);
-        setLists(emptyLists());
-        setPaging((prev) => ({
-          ...prev,
-          project: { ...prev.project, page: 1 },
-          session: { ...prev.session, page: 1 }
-        }));
-      }
-    }),
-    h("span", { className: "hm-divider", "aria-hidden": "true" }),
-    h("span", { className: "hm-projectCount" }, t("count.memories", { n: workspaceCount })),
-    renderSearchField(),
-    renderRefreshButton(),
+    React2.Fragment,
+    null,
     h(
-      "label",
-      { className: "hm-captureToggle", title: t("capture.disabledHint") },
-      h("input", {
-        type: "checkbox",
-        className: "hm-captureCheck",
-        checked: captureDisabled,
-        disabled: captureBusy || projectKey === "" || permissions === null,
-        "aria-label": t("capture.disabled"),
-        onChange: (event) => {
-          void toggleCapture(event.target.checked);
+      "div",
+      { className: "hm-projectBar" },
+      h(PickerPill, {
+        t,
+        icon: "folder",
+        fixedScroll: true,
+        label: workspaceLabel(),
+        title: t("project.workspace"),
+        ariaLabel: t("project.select"),
+        emptyText: t("project.empty"),
+        items: projects.items.map((project) => ({
+          key: project.key,
+          title: project.title !== "" ? project.title : shortId(project.key)
+        })),
+        selected: projectKey,
+        onSelect: (key) => {
+          setProjectChoice(key);
+          setSessionChoice(null);
+          setLists(emptyLists());
+          setPaging((prev) => ({
+            ...prev,
+            project: { ...prev.project, page: 1 },
+            session: { ...prev.session, page: 1 }
+          }));
         }
       }),
-      h("span", { className: "hm-captureLabel" }, t("capture.disabled"))
+      h("span", { className: "hm-divider", "aria-hidden": "true" }),
+      h("span", { className: "hm-projectCount" }, t("count.memories", { n: workspaceCount })),
+      h(
+        "label",
+        { className: "hm-captureToggle", title: t("capture.disabledHint") },
+        h("input", {
+          type: "checkbox",
+          className: "hm-captureCheck",
+          checked: captureDisabled,
+          disabled: captureBusy || projectKey === "" || permissions === null,
+          "aria-label": t("capture.disabled"),
+          onChange: (event) => {
+            void toggleCapture(event.target.checked);
+          }
+        }),
+        h("span", { className: "hm-captureLabel" }, captureSaved ? `✓ ${t("capture.disabled")}` : t("capture.disabled"))
+      ),
+      renderSearchField(),
+      renderRefreshButton()
     ),
-    captureError !== "" ? h("span", { className: "hm-error" }, t("capture.failed", { message: captureError })) : null
+    captureError !== "" ? h("p", { className: "hm-error", role: "alert" }, t("capture.failed", { message: captureError })) : null
   );
   const renderBlockHead = (title, count) => h(
     "div",
@@ -3180,11 +4192,14 @@ function SettingsSection(props) {
           value: String(size),
           "aria-label": t("pager.size"),
           onChange: (event) => {
-            const next = Number(event.target.value);
+            const raw = Number(event.target.value);
+            const next = PAGE_SIZES.includes(raw) ? raw : DEFAULT_PAGE_SIZE;
             setPaging((prev) => ({
               ...prev,
-              [key]: { page: 1, size: PAGE_SIZES.includes(next) ? next : DEFAULT_PAGE_SIZE }
+              [key]: { page: 1, size: next }
             }));
+            void api.setSettings({ ui: { pageSizes: { [key]: next } } }).catch(() => {
+            });
           }
         }, PAGE_SIZES.map((value) => h("option", { key: value, value: String(value) }, String(value))))
       )
@@ -3230,11 +4245,19 @@ function SettingsSection(props) {
     );
   };
   const renderTabsRow = () => h("div", { className: "hm-tabsRow" }, renderTabs());
+  const aboutHasUpdate = autoUpdate?.behind === true || updateResult?.behind === true;
   const renderTabs = () => h(ui.SegmentedTabs, {
     items: [
       { value: "personal", label: t("tabs.personal"), id: "hy-memory-tab-personal", panelId: "hy-memory-panel-personal" },
       { value: "project", label: t("tabs.workspace"), id: "hy-memory-tab-project", panelId: "hy-memory-panel-project" },
-      { value: "engine", label: t("tabs.engine"), id: "hy-memory-tab-engine", panelId: "hy-memory-panel-engine" }
+      { value: "engine", label: t("tabs.engine"), id: "hy-memory-tab-engine", panelId: "hy-memory-panel-engine" },
+      { value: "data", label: t("tabs.data"), id: "hy-memory-tab-data", panelId: "hy-memory-panel-data" },
+      {
+        value: "about",
+        label: aboutHasUpdate ? `${t("tabs.about")} •` : t("tabs.about"),
+        id: "hy-memory-tab-about",
+        panelId: "hy-memory-panel-about"
+      }
     ],
     value: tab,
     onChange: (value) => {
@@ -3243,35 +4266,74 @@ function SettingsSection(props) {
     label: t("tabs.label"),
     size: "sm"
   });
-  const renderSearchField = () => h(
-    "label",
-    { className: "hm-searchField" },
-    h(Icon, { name: "search", size: 14 }),
-    h("input", {
-      type: "search",
-      className: "hm-searchInput",
-      value: query,
-      placeholder: t("search.placeholder"),
-      "aria-label": t("search.placeholder"),
-      onChange: (event) => {
-        setQuery(event.target.value);
-      }
+  const renderBridgeTabs = () => h(
+    "div",
+    { className: "hm-tabsRow" },
+    h(ui.SegmentedTabs, {
+      items: [
+        { value: "bridge", label: t("tabs.bridge"), id: "hy-memory-tab-bridge", panelId: "hy-memory-panel-bridge" },
+        {
+          value: "about",
+          label: aboutHasUpdate ? `${t("tabs.about")} •` : t("tabs.about"),
+          id: "hy-memory-tab-about",
+          panelId: "hy-memory-panel-about"
+        }
+      ],
+      value: bridgeTab,
+      onChange: (value) => {
+        setBridgeTab(value);
+      },
+      label: t("tabs.label"),
+      size: "sm"
     })
   );
+  const searchPlaceholder = () => {
+    if (tab === "personal") return t("search.placeholderPersonal");
+    if (tab === "project") {
+      return workspaceView === "session" ? t("search.placeholderSession") : t("search.placeholderProject");
+    }
+    return t("search.placeholder");
+  };
+  const renderSearchField = () => {
+    const label = searchPlaceholder();
+    return h(
+      "label",
+      { className: "hm-searchField" },
+      h(Icon, { name: "search", size: 14 }),
+      h("input", {
+        ref: searchInputRef,
+        type: "search",
+        className: "hm-searchInput",
+        value: query,
+        placeholder: label,
+        "aria-label": label,
+        onChange: (event) => {
+          setQuery(event.target.value);
+        },
+        onKeyDown: (event) => {
+          if (isImeComposing(event)) return;
+          if (event.key === "Escape") {
+            if (query !== "") {
+              setQuery("");
+            } else if (typeof event.target?.blur === "function") {
+              event.target.blur();
+            }
+          }
+        }
+      })
+    );
+  };
   const renderRefreshButton = () => h("button", {
     type: "button",
-    className: "hm-iconButton",
+    className: `hm-iconButton${refreshDone ? " hm-iconButton-done" : ""}${manualRefreshing ? " hm-iconButton-spin" : ""}`,
     "aria-label": t("files.refresh"),
-    title: t("files.refresh"),
-    onClick: refresh
-  }, h(Icon, { name: "refresh", size: 14 }));
-  const renderFilesHead = () => h(
-    "div",
-    { className: "hm-filesHead" },
-    h("h2", { className: "hm-filesTitle" }, t("files.title")),
-    renderSearchField(),
-    renderRefreshButton()
-  );
+    "aria-busy": manualRefreshing ? "true" : void 0,
+    title: refreshDone ? `✓ ${t("common.refreshed")}` : t("files.refresh"),
+    disabled: manualRefreshing,
+    onClick: () => {
+      void triggerManualRefresh();
+    }
+  }, h(Icon, { name: refreshDone ? "check" : "refresh", size: 14 }));
   const renderListFace = (tier, body, emptyKey) => {
     const list = lists[tier];
     if (list.loading && list.items.length === 0) {
@@ -3309,20 +4371,26 @@ function SettingsSection(props) {
       body(list)
     );
   };
-  const renderFileRow = (tier, item) => {
+  const renderMemoryCard = (tier, item) => {
     const statusText = savedId === item.id ? t("row.saved") : copiedId === item.id ? t("row.copied") : copyFailedId === item.id ? t("row.copyFailed") : "";
-    return h(FileRow, {
+    const explained = !masterOff && item.id !== "" && explainedIds.has(item.id);
+    return h(PersonalCard, {
       key: item.id,
       t,
-      title: memoryTitle(item.content, t("row.untitled")),
+      item,
       date: memoryDate(item),
       status: statusText,
-      content: item.content,
       expanded: expandedRow === item.id,
       onToggle: () => {
         setExpandedRow((current) => current === item.id ? null : item.id);
       },
-      actions: rowActions(tier, item)
+      actions: rowActions(tier, item),
+      activeTag: tier === "personal" ? personalTag : "",
+      onSelectTag: tier === "personal" ? selectPersonalTag : void 0,
+      explained,
+      onWhy: () => {
+        void openWhy(item);
+      }
     });
   };
   const renderEditorRow = (item) => h(
@@ -3335,6 +4403,16 @@ function SettingsSection(props) {
       "aria-label": t("row.edit"),
       onChange: (event) => {
         setEditing({ id: item.id, draft: event.target.value });
+      },
+      onKeyDown: (event) => {
+        if (isImeComposing(event)) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeEditor();
+        } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+          event.preventDefault();
+          void saveEditing();
+        }
       }
     }),
     rowError !== null && rowError.id === item.id ? h("p", { className: "hm-error" }, t("row.saveFailed", { message: rowError.message })) : null,
@@ -3353,14 +4431,215 @@ function SettingsSection(props) {
   const renderRows = (tier, items) => h(
     "ul",
     { className: "hm-files" },
-    items.map((item) => editing !== null && editing.id === item.id && tier === "personal" ? renderEditorRow(item) : renderFileRow(tier, item))
+    items.map((item) => editing !== null && editing.id === item.id && tier === "personal" ? renderEditorRow(item) : renderMemoryCard(tier, item))
   );
-  const renderPersonal = () => renderListFace("personal", (list) => h(
-    React2.Fragment,
-    null,
-    renderRows("personal", list.items),
-    renderPager("personal", list)
-  ));
+  const selectPersonalTag = (tag) => {
+    const normalized = typeof tag === "string" ? tag.trim() : "";
+    setPersonalTag((prev) => prev.toLowerCase() === normalized.toLowerCase() ? "" : normalized);
+    setPaging((prev) => ({ ...prev, personal: { ...prev.personal, page: 1 } }));
+  };
+  const saveNewPersonal = async () => {
+    if (addBusy || masterOff) return;
+    const content = addDraft.trim();
+    if (content === "") {
+      setAddError(t("row.emptyContent"));
+      return;
+    }
+    setAddBusy(true);
+    setAddError("");
+    try {
+      await api.add({ tier: "personal", content });
+      setAddDraft("");
+      setAddOpen(false);
+      setPersonalTag("");
+      setPersonalRecalledOnly(false);
+      setAddSuccess(true);
+      if (addSuccessTimer.current !== null) clearTimeout(addSuccessTimer.current);
+      addSuccessTimer.current = setTimeout(() => {
+        addSuccessTimer.current = null;
+        setAddSuccess(false);
+      }, ACTION_FEEDBACK_MS);
+      refresh();
+    } catch (error) {
+      setAddError(t("personal.addFailed", { message: errorMessage(error) }));
+    } finally {
+      setAddBusy(false);
+    }
+  };
+  const renderPersonalToolbar = () => {
+    const totalCount = asNumber(lists.personal.allTotal, asNumber(lists.personal.total));
+    const hasRecalled = explainedIds.size > 0;
+    return h(
+      "div",
+      { className: "hm-personalHead" },
+      h("h2", { className: "hm-filesTitle" }, t("personal.title")),
+      totalCount > 0 ? h("span", { className: "hm-personalCount" }, t("count.items", { n: totalCount })) : null,
+      hasRecalled ? h("button", {
+        type: "button",
+        className: "hm-filterChip",
+        "data-active": personalRecalledOnly ? "true" : "false",
+        onClick: () => {
+          setPersonalRecalledOnly((value) => !value);
+        }
+      }, t("personal.filterRecalled")) : null,
+      addSuccess ? h("span", { className: "hm-dupeHint hm-fileStatus", role: "status" }, `✓ ${t("personal.added")}`) : null,
+      renderSearchField(),
+      renderRefreshButton(),
+      !masterOff ? h(ui.Button, {
+        size: "sm",
+        variant: addOpen ? "ghost" : "outline",
+        onClick: () => {
+          setAddError("");
+          setAddOpen((value) => !value);
+        }
+      }, addOpen ? t("row.cancel") : `+ ${t("personal.add")}`) : null
+    );
+  };
+  const renderAddComposer = () => {
+    if (!addOpen || masterOff) return null;
+    return h(
+      "div",
+      { className: "hm-addComposer" },
+      h("textarea", {
+        className: "hm-textarea",
+        rows: 3,
+        value: addDraft,
+        disabled: addBusy,
+        placeholder: t("personal.addPlaceholder"),
+        "aria-label": t("personal.add"),
+        onChange: (event) => {
+          setAddDraft(event.target.value);
+          if (addError !== "") setAddError("");
+        },
+        onKeyDown: (event) => {
+          if (isImeComposing(event)) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setAddOpen(false);
+            setAddError("");
+          } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+            event.preventDefault();
+            if (addDraft.trim() !== "") void saveNewPersonal();
+          }
+        }
+      }),
+      addError !== "" ? h("p", { className: "hm-error", role: "alert" }, addError) : null,
+      h(
+        "div",
+        { className: "hm-fileEditorActions" },
+        h(ui.Button, {
+          size: "sm",
+          variant: "primary",
+          disabled: addBusy || addDraft.trim() === "",
+          onClick: () => {
+            void saveNewPersonal();
+          }
+        }, addBusy ? t("row.saving") : t("personal.addSave")),
+        h(ui.Button, {
+          size: "sm",
+          variant: "ghost",
+          disabled: addBusy,
+          onClick: () => {
+            setAddOpen(false);
+            setAddError("");
+          }
+        }, t("row.cancel"))
+      )
+    );
+  };
+  const renderPersonalFilters = () => {
+    if (personalTag === "") return null;
+    return h(
+      "div",
+      { className: "hm-filterBar", role: "status" },
+      h("button", {
+        type: "button",
+        className: "hm-filterChip",
+        "data-active": "true",
+        onClick: () => {
+          setPersonalTag("");
+          setPaging((prev) => ({ ...prev, personal: { ...prev.personal, page: 1 } }));
+        }
+      }, t("personal.activeTag", { tag: personalTag }))
+    );
+  };
+  const renderPersonalCard = (item) => {
+    const statusText = savedId === item.id ? t("row.saved") : copiedId === item.id ? t("row.copied") : copyFailedId === item.id ? t("row.copyFailed") : "";
+    const explained = !masterOff && item.id !== "" && explainedIds.has(item.id);
+    return h(PersonalCard, {
+      key: item.id,
+      t,
+      item,
+      date: memoryDate(item),
+      status: statusText,
+      expanded: expandedRow === item.id,
+      onToggle: () => {
+        setExpandedRow((current) => current === item.id ? null : item.id);
+      },
+      actions: rowActions("personal", item),
+      activeTag: personalTag,
+      onSelectTag: selectPersonalTag,
+      explained,
+      onWhy: () => {
+        void openWhy(item);
+      }
+    });
+  };
+  const renderPersonal = () => {
+    const list = lists.personal;
+    if (list.loading && list.items.length === 0) {
+      return h(
+        "div",
+        { className: "hm-state", role: "status" },
+        h(ui.StateDot, { state: "ongoing" }),
+        h("span", null, t("common.loading"))
+      );
+    }
+    if (list.error !== "") {
+      return h(
+        "div",
+        { className: "hm-empty", role: "alert" },
+        h("p", { className: "hm-error" }, t("list.error", { message: list.error })),
+        h(
+          "div",
+          { className: "hm-row" },
+          h(ui.Button, { size: "sm", variant: "outline", onClick: refresh }, t("common.retry"))
+        )
+      );
+    }
+    const visibleItems = personalRecalledOnly ? list.items.filter((item) => item.id !== "" && explainedIds.has(item.id)) : list.items;
+    const filteredActive = personalTag !== "" || personalRecalledOnly;
+    if (visibleItems.length === 0) {
+      return h(
+        "div",
+        { className: "hm-empty" },
+        h("span", null, searchQuery !== "" ? t("empty.search", { query: searchQuery }) : filteredActive ? t("personal.emptyFiltered") : t("empty.personal")),
+        filteredActive ? h(
+          "div",
+          { className: "hm-row", style: { justifyContent: "center", marginTop: "6px" } },
+          h(ui.Button, {
+            size: "sm",
+            variant: "outline",
+            onClick: () => {
+              setPersonalTag("");
+              setPersonalRecalledOnly(false);
+            }
+          }, t("personal.clearFilter"))
+        ) : searchQuery === "" ? h("span", { className: "hm-emptyHint" }, t("empty.hint")) : null
+      );
+    }
+    return h(
+      React2.Fragment,
+      null,
+      list.fallback ? h("p", { className: "hm-muted" }, t("list.fallback")) : null,
+      h(
+        "ul",
+        { className: "hm-files" },
+        visibleItems.map((item) => editing !== null && editing.id === item.id ? renderEditorRow(item) : renderPersonalCard(item))
+      ),
+      !personalRecalledOnly ? renderPager("personal", list) : null
+    );
+  };
   const renderSessionPicker = () => {
     const items = [
       { key: "", title: t("session.all") },
@@ -3458,12 +4737,37 @@ function SettingsSection(props) {
       renderPager("session", list)
     );
   };
-  const renderPersonalBody = () => h(React2.Fragment, null, renderProfileCard(), renderFilesHead(), renderPersonal());
+  const renderPersonalBody = () => h(
+    React2.Fragment,
+    null,
+    renderProfileCard(),
+    renderPersonalToolbar(),
+    renderAddComposer(),
+    renderPersonalFilters(),
+    renderPersonal()
+  );
+  const PROFILE_IDENTITY_KEYS = /* @__PURE__ */ new Set(["name", "role", "occupation", "employer", "location", "age"]);
+  const profileValueChips = (value) => {
+    if (Array.isArray(value)) {
+      const items = value.map((v) => String(v ?? "").trim()).filter(Boolean);
+      return items.length > 0 ? items : null;
+    }
+    const text = String(value ?? "").trim();
+    if (!text) return null;
+    const parts = text.split(/[,，、;；|]+/).map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2 && parts.every((p) => p.length <= 36)) return parts;
+    return null;
+  };
   const renderProfileCard = () => {
     const profile = profileState.data ?? null;
     if (profileState.error !== "") return null;
-    if (profile === null || Object.keys(profile.fields ?? {}).length === 0) return null;
-    const entries = Object.entries(profile.fields);
+    const rawEntries = Object.entries(profile?.fields ?? {}).filter(([, value]) => value !== null && value !== void 0 && String(value).trim() !== "");
+    if (profile === null || rawEntries.length === 0) return null;
+    const identity = rawEntries.filter(([key]) => PROFILE_IDENTITY_KEYS.has(key));
+    const details = rawEntries.filter(([key]) => !PROFILE_IDENTITY_KEYS.has(key));
+    const COLLAPSED_LIMIT = 3;
+    const hiddenCount = Math.max(0, details.length - COLLAPSED_LIMIT);
+    const shownDetails = profileExpanded ? details : details.slice(0, COLLAPSED_LIMIT);
     return h(
       "section",
       { className: "hm-card hm-profileCard" },
@@ -3471,18 +4775,46 @@ function SettingsSection(props) {
         "div",
         { className: "hm-cardHead" },
         h("h2", { className: "hm-h2" }, t("profile.title")),
-        profile.at > 0 ? h("span", { className: "hm-muted" }, timeText(t, profile.at, Date.now())) : null
+        h(
+          "div",
+          { className: "hm-row" },
+          profile.at > 0 ? h("span", { className: "hm-muted" }, timeText(t, profile.at, Date.now())) : null,
+          hiddenCount > 0 ? h(ui.Button, {
+            size: "sm",
+            variant: "ghost",
+            onClick: () => {
+              setProfileExpanded((value) => !value);
+            }
+          }, profileExpanded ? t("profile.collapse") : t("profile.expandAll", { n: hiddenCount })) : null
+        )
       ),
-      h(
+      identity.length > 0 ? h(
         "div",
-        { className: "hm-profileFields" },
-        entries.map(([key, value]) => h(
+        { className: "hm-profileIdentity" },
+        identity.map(([key, value]) => h(
           "div",
           { key, className: "hm-profileField" },
           h("span", { className: "hm-profileKey" }, profileFieldLabel(t, key)),
           h("span", { className: "hm-profileValue" }, String(value))
         ))
-      )
+      ) : null,
+      shownDetails.length > 0 ? h(
+        "div",
+        { className: "hm-profileDetails" },
+        shownDetails.map(([key, value]) => {
+          const chips = profileValueChips(value);
+          return h(
+            "div",
+            { key, className: "hm-profileRow" },
+            h("span", { className: "hm-profileKey" }, profileFieldLabel(t, key)),
+            chips !== null ? h(
+              "div",
+              { className: "hm-profileChips" },
+              chips.map((chip, idx) => h("span", { key: `${key}-${idx}`, className: "hm-profileChip" }, chip))
+            ) : h("span", { className: "hm-profileValue" }, String(value))
+          );
+        })
+      ) : null
     );
   };
   const profileFieldLabel = (t2, key) => {
@@ -3490,22 +4822,529 @@ function SettingsSection(props) {
     const label = t2(labelKey);
     return label === labelKey ? key : label;
   };
+  const renderWorkspaceSeg = () => h(
+    "div",
+    { className: "hm-workspaceSeg" },
+    h(ui.SegmentedTabs, {
+      items: [
+        {
+          value: "project",
+          label: `${t("project.memories")} (${asNumber(lists.project.total)})`,
+          id: "hy-memory-ws-project",
+          panelId: "hy-memory-ws-panel-project"
+        },
+        {
+          value: "session",
+          label: `${t("session.memories")} (${asNumber(lists.session.total)})`,
+          id: "hy-memory-ws-session",
+          panelId: "hy-memory-ws-panel-session"
+        }
+      ],
+      value: workspaceView,
+      onChange: (value) => {
+        setWorkspaceView(value === "session" ? "session" : "project");
+      },
+      label: t("workspace.viewLabel"),
+      size: "sm"
+    })
+  );
   const renderWorkspaceBody = () => h(
     React2.Fragment,
     null,
     renderWorkspaceBar(),
-    renderProjectBlock(),
-    renderSessionBlock()
+    renderWorkspaceSeg(),
+    workspaceView === "session" ? renderSessionBlock() : renderProjectBlock()
   );
   const renderTabBody = () => {
     if (tab === "engine") return renderEngineBody();
+    if (tab === "data") return renderDataBody();
+    if (tab === "about") return renderAboutBody();
     return tab === "personal" ? renderPersonalBody() : renderWorkspaceBody();
   };
+  const renderBackendModeCard = () => {
+    const configured = backend?.configured || "auto";
+    const broker = backend?.broker ?? null;
+    const modes = [
+      { key: "auto", title: t("backend.mode.auto") },
+      { key: "local", title: t("backend.mode.local") },
+      { key: "memhub", title: t("backend.mode.memhub") }
+    ];
+    const currentModeLabel = modes.find((option) => option.key === configured)?.title ?? t("backend.mode.auto");
+    const granted = Array.isArray(broker?.grantedTools) && broker.grantedTools.length > 0 ? broker.grantedTools.join(", ") : "";
+    return h(
+      "section",
+      { className: "hm-card" },
+      h(
+        "div",
+        { className: "hm-modeRow" },
+        h(
+          "div",
+          { className: "hm-modeLeft" },
+          h("h2", { className: "hm-h2" }, t("backend.title")),
+          h(
+            ui.Tag,
+            { tone: bridgeMode ? "ok" : "neutral" },
+            bridgeMode ? t("backend.active.memhub") : t("backend.active.local")
+          ),
+          backendSavedMode !== "" ? h("span", { className: "hm-dupeHint hm-fileStatus", role: "status" }, t("backend.switched")) : null
+        ),
+        h(
+          "div",
+          { className: "hm-modeRight" },
+          h(PickerPill, {
+            t,
+            icon: "brain",
+            align: "right",
+            label: backendSavedMode === configured ? `✓ ${currentModeLabel}` : currentModeLabel,
+            title: t("backend.title"),
+            ariaLabel: t("backend.title"),
+            emptyText: "",
+            items: modes,
+            selected: configured,
+            onSelect: (key) => {
+              if (!backendBusy && configured !== key) void changeBackendMode(key);
+            }
+          })
+        )
+      ),
+      bridgeMode ? h("p", { className: "hm-muted" }, t("backend.desc.memhub")) : null,
+      bridgeMode ? h(
+        "div",
+        { className: "hm-grid" },
+        h(
+          "div",
+          { className: "hm-field" },
+          h("span", { className: "hm-fieldLabel" }, t("bridge.broker")),
+          h(
+            "span",
+            { className: "hm-fieldValue" },
+            h(ui.StateDot, { state: broker?.ok === true ? "ok" : broker?.running === true ? "warn" : "error" }),
+            broker?.ok === true ? `${t("diag.ready")}${broker?.port ? ` :${broker.port}` : ""}` : t("bridge.offline")
+          )
+        ),
+        granted !== "" ? h(
+          "div",
+          { className: "hm-field" },
+          h("span", { className: "hm-fieldLabel" }, t("bridge.granted")),
+          h("span", { className: "hm-fieldValue hm-mono" }, granted)
+        ) : null,
+        h(
+          "div",
+          { className: "hm-field" },
+          h("span", { className: "hm-fieldLabel" }, t("bridge.scope")),
+          h("span", { className: "hm-fieldValue" }, t("bridge.scopeValue"))
+        )
+      ) : null,
+      bridgeMode ? h(
+        "div",
+        { className: "hm-dupeRow" },
+        h(ui.Button, {
+          size: "sm",
+          variant: "outline",
+          className: "hm-btnStable",
+          disabled: rechecking || backendBusy,
+          onClick: () => {
+            void recheckBridge();
+          }
+        }, rechecking ? t("bridge.rechecking") : recheckDone ? `✓ ${t("bridge.recheckedBtn")}` : t("bridge.recheck")),
+        h(ui.Button, {
+          size: "sm",
+          variant: "ghost",
+          onClick: () => {
+            setBridgeCleanupOpen((value) => !value);
+          }
+        }, bridgeCleanupOpen ? t("common.hideDetails") : t("bridge.oldLocalToggle")),
+        recheckNotice !== null ? h("span", {
+          className: `hm-dupeHint${recheckNotice.ok ? "" : " hm-error"}`,
+          role: "status"
+        }, recheckNotice.text) : null
+      ) : null,
+      bridgeMode && bridgeCleanupOpen ? h(
+        "div",
+        { className: "hm-bridgeCleanup" },
+        h("p", { className: "hm-muted" }, t("bridge.oldLocalHint")),
+        h(
+          "div",
+          { className: "hm-dupeRow" },
+          h(ui.Button, {
+            size: "sm",
+            variant: "outline",
+            className: "hm-dangerAction",
+            disabled: eraseBusy,
+            onClick: () => {
+              void openErase();
+            }
+          }, t("bridge.eraseOldLocal"))
+        )
+      ) : null,
+      backendError !== "" ? h("p", { className: "hm-error", role: "alert" }, backendError) : null
+    );
+  };
+  const renderInteractiveDayChart = (rows, series, selectedDay, onSelectDay, title, detailFormatter) => {
+    const safeRows = Array.isArray(rows) ? rows : [];
+    if (safeRows.length === 0) return null;
+    const max = Math.max(1, ...safeRows.map((row) => Number(row[series] ?? 0)));
+    const fallbackRow = [...safeRows].reverse().find((row) => Number(row[series] ?? 0) > 0) ?? safeRows[safeRows.length - 1];
+    const activeRow = safeRows.find((row) => String(row.day ?? "") === selectedDay) ?? fallbackRow;
+    const activeDay = String(activeRow?.day ?? "");
+    return h(
+      "div",
+      { className: "hm-days" },
+      h(
+        "div",
+        { className: "hm-daysHeadRow" },
+        h("span", { className: "hm-daysHead" }, title),
+        activeRow ? h("span", {
+          className: "hm-daysDetail",
+          title: `${activeDay}: ${Number(activeRow[series] ?? 0).toLocaleString("en-US")}`
+        }, detailFormatter(activeRow)) : null
+      ),
+      h(
+        "div",
+        { className: "hm-daysBars" },
+        safeRows.map((row) => {
+          const value = Number(row[series] ?? 0);
+          const height = Math.round(value / max * 100);
+          const day = String(row.day ?? "");
+          const shortDay = day.slice(5);
+          const active = day === activeDay;
+          return h(
+            "button",
+            {
+              key: `${series}-${day}`,
+              type: "button",
+              className: "hm-daysBar",
+              "data-active": active ? "true" : "false",
+              "aria-pressed": active ? "true" : "false",
+              "aria-label": `${day} ${detailFormatter(row)}`,
+              title: `${day}: ${formatTokens(value)}`,
+              onClick: () => {
+                onSelectDay(day);
+              }
+            },
+            h(
+              "span",
+              { className: "hm-daysTrack" },
+              active && value > 0 ? h("span", { className: "hm-daysVal" }, formatTokens(value)) : null,
+              h("span", { className: "hm-daysFill", style: { height: `${Math.max(value > 0 ? 8 : 2, height)}%` } })
+            ),
+            h("span", { className: "hm-daysLabel" }, shortDay)
+          );
+        })
+      )
+    );
+  };
+  const formatRecallDayDetail = (row) => {
+    const day = String(row.day ?? "").slice(5);
+    const tokens = formatTokens(row.tokens ?? 0);
+    const turns = asNumber(row.turns);
+    const items = asNumber(row.items);
+    return t("usage.dayRecallDetail", { day, tokens, turns, items });
+  };
+  const formatWriteDayDetail = (row) => {
+    const day = String(row.day ?? "").slice(5);
+    const tokens = formatTokens(row.total ?? 0);
+    const writes = asNumber(row.writes);
+    return t("usage.dayWriteDetail", { day, tokens, writes });
+  };
+  const renderBridgeUsage = () => {
+    const usage = status?.context ?? null;
+    const row = (label, value, hint, exact) => h(
+      "div",
+      {
+        className: "hm-usageCell",
+        title: exact === void 0 ? void 0 : `${exact}`
+      },
+      h("span", { className: "hm-usageLabel" }, label),
+      h("strong", { className: "hm-usageValue" }, value),
+      hint ? h("span", { className: "hm-usageHint" }, hint) : null
+    );
+    const days = Array.isArray(status?.usageDays?.days) ? status.usageDays.days : null;
+    return h(
+      "section",
+      { className: "hm-card" },
+      h(
+        "div",
+        { className: "hm-cardHead" },
+        h("h2", { className: "hm-h2" }, t("bridge.usageTitle"))
+      ),
+      h(
+        "div",
+        { className: "hm-usageGrid" },
+        row(t("usage.recalls"), String(usage?.turns ?? 0), t("usage.recallsHint")),
+        row(t("usage.items"), String(usage?.totalItems ?? 0), t("usage.itemsHint")),
+        row(t("usage.tokens"), formatTokens(usage?.totalTokens ?? 0), t("usage.tokensHint"), `${usage?.totalTokens ?? 0}`)
+      ),
+      days ? renderInteractiveDayChart(days, "tokens", selectedRecallDay, setSelectedRecallDay, t("usage.daysRecalls"), formatRecallDayDetail) : null
+    );
+  };
   const renderEngineBody = () => [
+    renderBackendModeCard(),
     renderUsage(),
     renderEngine(),
     renderDiagnostics(),
-    renderMemhub()
+    renderActivity()
+  ];
+  React2.useEffect(() => {
+    if (masterOff || bridgeMode || tab !== "data") return void 0;
+    void loadSnapshots();
+    return void 0;
+  }, [tab, masterOff, bridgeMode, refreshTick]);
+  const copyDataDirPath = async () => {
+    const dir = dataDirPath(status);
+    if (dir === "") return;
+    const ok = await copyToClipboard(dir);
+    if (!ok) return;
+    setDataDirCopied(true);
+    if (dataDirCopyTimer.current !== null) clearTimeout(dataDirCopyTimer.current);
+    dataDirCopyTimer.current = setTimeout(() => {
+      dataDirCopyTimer.current = null;
+      setDataDirCopied(false);
+    }, COPY_FEEDBACK_MS);
+  };
+  const copyInlineSnapshotPath = async (itemPath) => {
+    if (!itemPath) return;
+    const ok = await copyToClipboard(itemPath);
+    if (!ok) return;
+    setSnapshotRowCopied(itemPath);
+    if (snapshotRowCopyTimer.current !== null) clearTimeout(snapshotRowCopyTimer.current);
+    snapshotRowCopyTimer.current = setTimeout(() => {
+      snapshotRowCopyTimer.current = null;
+      setSnapshotRowCopied("");
+    }, COPY_FEEDBACK_MS);
+  };
+  const renderStorageOverviewCard = () => {
+    const dir = dataDirPath(status);
+    const size = dataDirSize(status);
+    const counts = status?.counts ?? null;
+    const personalN = asNumber(counts?.personal);
+    const projectN = asNumber(counts?.project);
+    const sessionN = asNumber(counts?.session);
+    const totalN = personalN + projectN + sessionN;
+    const emb = status?.embedding ?? {};
+    const embText = emb.mode === "remote" ? `${emb.model || t("diag.remote")} (${Number(emb.dims) || 1536}d)` : `${t("diag.local")} ONNX (384d)`;
+    const sdkVer = sidecar?.sdkVersion || sidecar?.targetSdkVersion || "";
+    return h(
+      "section",
+      { className: "hm-card" },
+      h(
+        "div",
+        { className: "hm-cardHead" },
+        h("h2", { className: "hm-h2" }, t("storage.title")),
+        size !== "" ? h(ui.Tag, { tone: "neutral" }, size) : null
+      ),
+      dir !== "" ? h(
+        "div",
+        { className: "hm-storagePathRow" },
+        h("span", { className: "hm-storagePathText", title: dir }, dir),
+        h(ui.Button, {
+          size: "sm",
+          variant: "ghost",
+          onClick: () => {
+            void copyDataDirPath();
+          }
+        }, dataDirCopied ? `✓ ${t("row.copied")}` : t("storage.copyDir"))
+      ) : null,
+      h(
+        "dl",
+        { className: "hm-grid" },
+        h(
+          "div",
+          { className: "hm-field" },
+          h("span", { className: "hm-fieldLabel" }, t("storage.tierBreakdown")),
+          h(
+            "span",
+            { className: "hm-fieldValue" },
+            t("storage.tierSummary", { personal: personalN, project: projectN, session: sessionN, total: totalN })
+          )
+        ),
+        h(
+          "div",
+          { className: "hm-field" },
+          h("span", { className: "hm-fieldLabel" }, t("storage.engineSpec")),
+          h(
+            "span",
+            { className: "hm-fieldValue hm-mono" },
+            `SQLite + Chroma · ${embText}`
+          )
+        ),
+        sdkVer !== "" ? h(
+          "div",
+          { className: "hm-field" },
+          h("span", { className: "hm-fieldLabel" }, t("diag.sdkVersion")),
+          h("span", { className: "hm-fieldValue hm-mono" }, `hy-memory v${sdkVer}`)
+        ) : null,
+        status?.maintenance?.at ? h(
+          "div",
+          { className: "hm-field" },
+          h("span", { className: "hm-fieldLabel" }, t("diag.maintenance")),
+          h(
+            "span",
+            { className: "hm-fieldValue" },
+            t("diag.maintenanceValue", {
+              time: timeText(t, status.maintenance.at, now),
+              n: asNumber(status.maintenance.merged)
+            })
+          )
+        ) : null
+      )
+    );
+  };
+  const renderSnapshotCard = () => h(
+    "section",
+    { className: "hm-card" },
+    h(
+      "div",
+      { className: "hm-cardHead" },
+      h("h2", { className: "hm-h2" }, t("snapshot.cardTitle")),
+      snapshotItems.length > 0 ? h("span", { className: "hm-meta" }, t("count.items", { n: snapshotItems.length })) : null
+    ),
+    h(
+      "div",
+      { className: "hm-dupeRow" },
+      h(ui.Button, {
+        size: "sm",
+        variant: "outline",
+        className: "hm-btnStable-wide",
+        disabled: snapshotBusy !== "",
+        onClick: () => {
+          void exportSnapshot();
+        }
+      }, snapshotBusy === "export" ? t("snapshot.exporting") : snapshotSaved ? `✓ ${t("snapshot.exportedBtn")}` : t("snapshot.export")),
+      h(ui.Button, {
+        size: "sm",
+        variant: "outline",
+        disabled: snapshotBusy !== "",
+        onClick: () => {
+          openSnapshotModal();
+        }
+      }, t("snapshot.import")),
+      snapshotNotice !== "" || snapshotError !== "" && !snapshotOpen ? h(
+        "span",
+        { className: "hm-inlineAction" },
+        h("span", {
+          className: `hm-dupeHint${snapshotError !== "" && !snapshotOpen ? " hm-error" : ""}`,
+          role: "status"
+        }, snapshotError !== "" && !snapshotOpen ? snapshotError : snapshotNotice),
+        snapshotExportedPath !== "" && snapshotError === "" ? h(ui.Button, {
+          size: "sm",
+          variant: "ghost",
+          onClick: () => {
+            void copySnapshotPath();
+          }
+        }, snapshotPathCopied ? `✓ ${t("row.copied")}` : t("snapshot.copyPath")) : null
+      ) : null
+    ),
+    snapshotLoading && snapshotItems.length === 0 ? h("p", { className: "hm-muted" }, t("common.loading")) : snapshotItems.length > 0 ? h(
+      "div",
+      { className: "hm-snapshotInline" },
+      snapshotItems.slice(0, 5).map((item) => h(
+        "div",
+        { key: item.path, className: "hm-snapshotRow" },
+        h(
+          "div",
+          { className: "hm-snapshotRowMain" },
+          h("span", { className: "hm-snapshotRowName", title: item.path }, item.name || item.path),
+          h(
+            "span",
+            { className: "hm-snapshotMeta" },
+            t("snapshot.itemSummary", {
+              n: asNumber(item.count),
+              size: formatBytes2(asNumber(item.bytes)),
+              dims: asNumber(item.embeddingDims) || "?"
+            }),
+            item.exportedAt ? ` · ${timeText(t, item.exportedAt, now)}` : ""
+          )
+        ),
+        h(
+          "div",
+          { className: "hm-snapshotRowActions" },
+          h(ui.Button, {
+            size: "sm",
+            variant: "ghost",
+            onClick: () => {
+              void copyInlineSnapshotPath(item.path);
+            }
+          }, snapshotRowCopied === item.path ? `✓ ${t("row.copied")}` : t("row.copy")),
+          h(ui.Button, {
+            size: "sm",
+            variant: "outline",
+            onClick: () => {
+              setSnapshotPath(item.path);
+              openSnapshotModal();
+            }
+          }, t("snapshot.restoreThis"))
+        )
+      ))
+    ) : h(
+      "p",
+      { className: "hm-muted" },
+      snapshotDir !== "" ? `${t("snapshot.recentEmpty")} (${snapshotDir})` : t("snapshot.recentEmpty")
+    )
+  );
+  const renderDangerCard = () => h(
+    "section",
+    { className: "hm-card hm-dangerCard" },
+    h(
+      "div",
+      { className: "hm-cardHead" },
+      h("h2", { className: "hm-h2" }, t("danger.title"))
+    ),
+    h(
+      "div",
+      { className: "hm-dangerList" },
+      h(
+        "div",
+        { className: "hm-dangerItem" },
+        h(
+          "div",
+          { className: "hm-dangerItemText" },
+          h("strong", null, t("danger.purgeTitle")),
+          h("span", null, t("danger.purgeDesc"))
+        ),
+        h(ui.Button, {
+          size: "sm",
+          variant: "outline",
+          className: "hm-dangerAction hm-btnStable",
+          disabled: purgeBusy !== "",
+          onClick: () => {
+            setPurgeText("");
+            setPurgeError("");
+            setPurgeDone(null);
+            setPurgeOpen(true);
+          }
+        }, purgeBusy !== "" ? t("purge.busy") : t("purge.action"))
+      ),
+      h(
+        "div",
+        { className: "hm-dangerItem" },
+        h(
+          "div",
+          { className: "hm-dangerItemText" },
+          h("strong", null, t("danger.eraseTitle")),
+          h("span", null, t("danger.eraseDesc"))
+        ),
+        h(ui.Button, {
+          size: "sm",
+          variant: "outline",
+          className: "hm-dangerAction hm-btnStable",
+          disabled: eraseBusy,
+          onClick: () => {
+            void openErase();
+          }
+        }, t("erase.action"))
+      )
+    ),
+    purgeHint() !== "" ? h("p", {
+      className: `hm-dupeHint${purgeError !== "" ? " hm-error" : ""}`,
+      role: "status"
+    }, purgeHint()) : null
+  );
+  const renderDataBody = () => [
+    renderStorageOverviewCard(),
+    renderSnapshotCard(),
+    renderMemhub(),
+    renderDangerCard()
   ];
   const renderDeleteModal = () => h(
     ui.Modal,
@@ -3665,6 +5504,7 @@ function SettingsSection(props) {
       const data = await api.snapshotList();
       const items = asArray(data?.items);
       setSnapshotItems(items);
+      if (typeof data?.dir === "string") setSnapshotDir(data.dir);
       if (snapshotPath.trim() === "" && items.length > 0 && typeof items[0]?.path === "string") {
         setSnapshotPath(items[0].path);
       }
@@ -3692,10 +5532,15 @@ function SettingsSection(props) {
   const exportSnapshot = async () => {
     if (snapshotBusy !== "") return;
     setSnapshotBusy("export");
+    setSnapshotSaved(false);
     setSnapshotError("");
     setSnapshotNotice("");
     setSnapshotExportedPath("");
     setSnapshotPathCopied(false);
+    if (snapshotSavedTimer.current !== null) {
+      clearTimeout(snapshotSavedTimer.current);
+      snapshotSavedTimer.current = null;
+    }
     try {
       const data = await api.snapshotExport({ includeEmbeddings: true });
       const path = String(data?.path ?? "");
@@ -3708,6 +5553,12 @@ function SettingsSection(props) {
         setSnapshotExportedPath(path);
         setSnapshotPath(path);
       }
+      setSnapshotSaved(true);
+      void loadSnapshots();
+      snapshotSavedTimer.current = setTimeout(() => {
+        snapshotSavedTimer.current = null;
+        setSnapshotSaved(false);
+      }, ACTION_FEEDBACK_MS);
     } catch (error) {
       setSnapshotError(errorMessage(error));
     } finally {
@@ -4250,6 +6101,7 @@ function SettingsSection(props) {
         h(ui.Button, {
           size: "sm",
           variant: "outline",
+          className: "hm-btnStable",
           disabled: dupeBusy !== "",
           onClick: () => {
             void scanDuplicates();
@@ -4258,104 +6110,47 @@ function SettingsSection(props) {
         dupeHint() !== "" ? h("span", {
           className: `hm-dupeHint${dupeError !== "" ? " hm-error" : ""}`,
           role: "status"
-        }, dupeHint()) : null,
-        h(ui.Button, {
-          size: "sm",
-          variant: "outline",
-          disabled: snapshotBusy !== "",
-          onClick: () => {
-            void exportSnapshot();
-          }
-        }, snapshotBusy === "export" ? t("snapshot.exporting") : t("snapshot.export")),
-        h(ui.Button, {
-          size: "sm",
-          variant: "outline",
-          disabled: snapshotBusy !== "",
-          onClick: () => {
-            openSnapshotModal();
-          }
-        }, t("snapshot.import")),
-        h(ui.Button, {
-          size: "sm",
-          variant: "outline",
-          className: "hm-dangerAction",
-          disabled: purgeBusy !== "",
-          onClick: () => {
-            setPurgeText("");
-            setPurgeError("");
-            setPurgeDone(null);
-            setPurgeOpen(true);
-          }
-        }, purgeBusy !== "" ? t("purge.busy") : t("purge.action")),
-        h(ui.Button, {
-          size: "sm",
-          variant: "outline",
-          className: "hm-dangerAction",
-          disabled: eraseBusy,
-          onClick: () => {
-            void openErase();
-          }
-        }, t("erase.action")),
-        purgeHint() !== "" ? h("span", {
-          className: `hm-dupeHint${purgeError !== "" ? " hm-error" : ""}`,
-          role: "status"
-        }, purgeHint()) : null,
-        snapshotNotice !== "" || snapshotError !== "" && !snapshotOpen ? h(
-          "span",
-          { className: "hm-inlineAction" },
-          h("span", {
-            className: `hm-dupeHint${snapshotError !== "" && !snapshotOpen ? " hm-error" : ""}`,
-            role: "status"
-          }, snapshotError !== "" && !snapshotOpen ? snapshotError : snapshotNotice),
-          snapshotExportedPath !== "" && snapshotError === "" ? h(ui.Button, {
-            size: "sm",
-            variant: "ghost",
-            onClick: () => {
-              void copySnapshotPath();
-            }
-          }, snapshotPathCopied ? t("row.copied") : t("snapshot.copyPath")) : null
-        ) : null
+        }, dupeHint()) : null
       ),
       diagOpen ? h("dl", { className: "hm-grid" }, details) : null,
-      diagOpen ? h("pre", { className: "hm-pre" }, JSON.stringify(status, null, 2)) : null
+      diagOpen ? h(
+        "div",
+        { className: "hm-diagRawActions" },
+        h(ui.Button, {
+          size: "sm",
+          variant: "outline",
+          className: "hm-btnStable-wide",
+          onClick: () => {
+            void copyToClipboard(JSON.stringify(status, null, 2)).then((ok) => {
+              if (!ok) return;
+              setDiagCopied(true);
+              if (diagCopyTimer.current !== null) clearTimeout(diagCopyTimer.current);
+              diagCopyTimer.current = setTimeout(() => {
+                diagCopyTimer.current = null;
+                setDiagCopied(false);
+              }, COPY_FEEDBACK_MS);
+            });
+          }
+        }, diagCopied ? `✓ ${t("row.copied")}` : t("diag.copyJson")),
+        h(ui.Button, {
+          size: "sm",
+          variant: "ghost",
+          onClick: () => {
+            setDiagRawOpen((value) => !value);
+          }
+        }, diagRawOpen ? t("diag.hideRaw") : t("diag.showRaw"))
+      ) : null,
+      diagOpen && diagRawOpen ? h("pre", { className: "hm-pre" }, JSON.stringify(status, null, 2)) : null
     );
   };
-  const renderUsageDays = (usage, write) => {
+  const renderUsageDays = () => {
     const days = status?.usageDays;
     if (!days) return null;
-    const bar = (series, key, label) => {
-      const rows = Array.isArray(days[key]) ? days[key] : [];
-      const max = Math.max(1, ...rows.map((row) => Number(row[series] ?? 0)));
-      return h(
-        "div",
-        { className: "hm-days" },
-        h("div", { className: "hm-daysHead" }, label),
-        h(
-          "div",
-          { className: "hm-daysBars" },
-          rows.map((row) => {
-            const value = Number(row[series] ?? 0);
-            const height = Math.round(value / max * 100);
-            const day = String(row.day ?? "");
-            return h(
-              "div",
-              {
-                key: `${series}-${day}`,
-                className: "hm-daysBar",
-                title: `${day}: ${formatTokens(value)}`
-              },
-              h("span", { className: "hm-daysFill", style: { height: `${Math.max(value > 0 ? 6 : 0, height)}%` } }),
-              h("span", { className: "hm-daysLabel" }, day.slice(5))
-            );
-          })
-        )
-      );
-    };
     return h(
       "div",
       { className: "hm-daysGrid" },
-      bar("tokens", "days", t("usage.daysRecalls")),
-      bar("total", "writes", t("usage.daysWrites"))
+      renderInteractiveDayChart(days.days, "tokens", selectedRecallDay, setSelectedRecallDay, t("usage.daysRecalls"), formatRecallDayDetail),
+      renderInteractiveDayChart(days.writes, "total", selectedWriteDay, setSelectedWriteDay, t("usage.daysWrites"), formatWriteDayDetail)
     );
   };
   const renderUsage = () => {
@@ -4380,7 +6175,6 @@ function SettingsSection(props) {
         { className: "hm-cardHead" },
         h("h2", { className: "hm-h2" }, t("usage.title"))
       ),
-      h("p", { className: "hm-muted" }, t("usage.intro")),
       health && health.healthy === false ? h("p", { className: "hm-error", title: health.lastError || void 0 }, modelFailureMessage(t, health)) : null,
       h(
         "div",
@@ -4427,7 +6221,16 @@ function SettingsSection(props) {
     const defaultModel = status?.model?.dshDefault ?? null;
     const defaultLabel = defaultModel?.model || t("diag.unknown");
     const activeLabel = engine.provider === "" && engine.model === "" ? t("engine.summaryFollow", { model: defaultLabel }) : t("engine.summaryPinned", { model: engine.model });
-    const listed = options.some((option) => option.provider === engine.provider && option.model === engine.model);
+    const embSummary = engine.embeddingMode === "remote" ? t("engine.embeddingSummaryRemote", {
+      model: engine.embeddingModel || t("diag.unknown"),
+      dims: Number(engine.embeddingDims) || 1536
+    }) : t("engine.embeddingSummaryLocal");
+    const embeddingModes = [
+      { key: "local", title: t("engine.embeddingLocal") },
+      { key: "remote", title: t("engine.embeddingRemote") }
+    ];
+    const engineDirty = engineBaseline !== null && (engine.provider !== engineBaseline.provider || engine.model !== engineBaseline.model || String(engine.maxTokens) !== String(engineBaseline.maxTokens) || engine.outputTokenParameter !== engineBaseline.outputTokenParameter || String(engine.timeoutMs) !== String(engineBaseline.timeoutMs) || String(engine.halfLifeDays) !== String(engineBaseline.halfLifeDays) || String(engine.concurrency) !== String(engineBaseline.concurrency) || String(engine.maxPerDrain) !== String(engineBaseline.maxPerDrain) || String(engine.maxAttempts) !== String(engineBaseline.maxAttempts) || engine.disableReasoning !== false !== (engineBaseline.disableReasoning !== false) || engine.embeddingMode !== engineBaseline.embeddingMode || engine.embeddingBaseURL !== engineBaseline.embeddingBaseURL || engine.embeddingModel !== engineBaseline.embeddingModel || String(engine.embeddingDims) !== String(engineBaseline.embeddingDims) || engine.embeddingApiKey !== "");
+    const hasCustomAdvanced = Number(engine.maxTokens) !== 4096 || engine.outputTokenParameter === "max_completion_tokens" || Number(engine.timeoutMs) !== 18e4 || Number(engine.halfLifeDays) !== 30 || Number(engine.concurrency) !== 2 || Number(engine.maxPerDrain) !== 8 || Number(engine.maxAttempts) !== 20;
     return h(
       "section",
       { className: "hm-card" },
@@ -4443,17 +6246,16 @@ function SettingsSection(props) {
           }
         }, engineOpen ? t("common.hideDetails") : t("common.details"))
       ),
-      h("p", { className: "hm-muted" }, activeLabel),
+      h("p", { className: "hm-muted" }, `${activeLabel} · ${embSummary}`),
       engineOpen ? h(
         "div",
         null,
-        h("p", { className: "hm-muted" }, t("engine.modelHint")),
         h(
           "div",
           { className: "hm-engineGrid" },
           h(
             "label",
-            { className: "hm-field" },
+            { className: "hm-field", title: t("engine.modelHint") },
             h("span", { className: "hm-fieldLabel" }, t("engine.model")),
             // A native <select> cannot scroll or ellipsize long model ids the way
             // the shell's dropdowns do, so the same picker the project row uses is
@@ -4469,134 +6271,294 @@ function SettingsSection(props) {
               selected: engine.provider === "" && engine.model === "" ? "" : pinned,
               onSelect: (value) => {
                 if (value === "") {
-                  setEngine({ ...engine, provider: "", model: "" });
+                  patchEngine({ provider: "", model: "" });
                   return;
                 }
                 const [provider, model] = value.split("\0");
-                setEngine({ ...engine, provider, model });
+                patchEngine({ provider, model });
               }
             })
           ),
           h(
             "label",
-            { className: "hm-field" },
-            h("span", { className: "hm-fieldLabel" }, t("engine.maxTokens")),
-            h("input", {
-              className: "hm-input",
-              type: "number",
-              min: "256",
-              step: "256",
-              value: engine.maxTokens,
-              onChange: (event) => setEngine({ ...engine, maxTokens: event.target.value })
-            })
-          ),
-          h(
-            "label",
-            { className: "hm-field" },
-            h("span", { className: "hm-fieldLabel" }, t("engine.outputTokenParam")),
-            h(
-              "select",
-              {
-                className: "hm-input",
-                value: engine.outputTokenParameter === "max_completion_tokens" ? "max_completion_tokens" : "max_tokens",
-                onChange: (event) => setEngine({ ...engine, outputTokenParameter: event.target.value })
-              },
-              h("option", { value: "max_tokens" }, "max_tokens"),
-              h("option", { value: "max_completion_tokens" }, "max_completion_tokens")
-            )
-          ),
-          h(
-            "label",
-            { className: "hm-field" },
-            h("span", { className: "hm-fieldLabel" }, t("engine.timeoutMs")),
-            h("input", {
-              className: "hm-input",
-              type: "number",
-              min: "1000",
-              step: "1000",
-              value: engine.timeoutMs,
-              onChange: (event) => setEngine({ ...engine, timeoutMs: event.target.value })
-            })
-          ),
-          h(
-            "label",
-            { className: "hm-field" },
-            h("span", { className: "hm-fieldLabel" }, t("engine.halfLife")),
-            h("input", {
-              className: "hm-input",
-              type: "number",
-              min: "0",
-              step: "1",
-              value: engine.halfLifeDays,
-              onChange: (event) => setEngine({ ...engine, halfLifeDays: event.target.value })
-            })
-          ),
-          h(
-            "label",
-            { className: "hm-field" },
-            h("span", { className: "hm-fieldLabel" }, t("engine.concurrency")),
-            h("input", {
-              className: "hm-input",
-              type: "number",
-              min: "1",
-              max: "4",
-              step: "1",
-              value: engine.concurrency,
-              onChange: (event) => setEngine({ ...engine, concurrency: event.target.value })
-            })
-          ),
-          h(
-            "label",
-            { className: "hm-field" },
-            h("span", { className: "hm-fieldLabel" }, t("engine.maxPerDrain")),
-            h("input", {
-              className: "hm-input",
-              type: "number",
-              min: "1",
-              max: "50",
-              step: "1",
-              value: engine.maxPerDrain,
-              onChange: (event) => setEngine({ ...engine, maxPerDrain: event.target.value })
-            })
-          ),
-          h(
-            "label",
-            { className: "hm-field" },
-            h("span", { className: "hm-fieldLabel" }, t("engine.maxAttempts")),
-            h("input", {
-              className: "hm-input",
-              type: "number",
-              min: "1",
-              max: "50",
-              step: "1",
-              value: engine.maxAttempts,
-              onChange: (event) => setEngine({ ...engine, maxAttempts: event.target.value })
-            })
-          ),
-          h(
-            "label",
-            { className: "hm-captureToggle" },
+            { className: "hm-captureToggle", title: t("engine.hint"), style: { alignSelf: "end", paddingBottom: "6px" } },
             h("input", {
               className: "hm-captureCheck",
               type: "checkbox",
               checked: engine.disableReasoning !== false,
-              onChange: (event) => setEngine({ ...engine, disableReasoning: event.target.checked })
+              onChange: (event) => patchEngine({ disableReasoning: event.target.checked })
             }),
             t("engine.disableReasoning")
           )
         ),
-        h("p", { className: "hm-muted" }, t("engine.hint")),
-        h("p", { className: "hm-muted" }, t("engine.outputTokenHint")),
+        h(
+          "div",
+          { className: "hm-engineSection" },
+          h(
+            "div",
+            { className: "hm-engineSectionHead" },
+            h("strong", { className: "hm-engineSectionTitle" }, t("engine.embeddingTitle"))
+          ),
+          h(
+            "div",
+            { className: "hm-field" },
+            h("span", { className: "hm-fieldLabel" }, t("engine.embeddingMode")),
+            h(PickerPill, {
+              t,
+              icon: "brain",
+              label: engine.embeddingMode === "remote" ? t("engine.embeddingRemote") : t("engine.embeddingLocal"),
+              title: t("engine.embeddingMode"),
+              ariaLabel: t("engine.embeddingMode"),
+              emptyText: "",
+              items: embeddingModes,
+              selected: engine.embeddingMode === "remote" ? "remote" : "local",
+              onSelect: (value) => {
+                const nextMode = value === "remote" ? "remote" : "local";
+                patchEngine({
+                  embeddingMode: nextMode,
+                  embeddingDims: nextMode === "remote" ? Number(engine.embeddingDims) === 384 ? 1536 : Number(engine.embeddingDims) || 1536 : 384
+                });
+              }
+            })
+          ),
+          engine.embeddingMode === "remote" ? h(
+            React2.Fragment,
+            null,
+            h(
+              "div",
+              { className: "hm-engineGrid" },
+              h(
+                "label",
+                { className: "hm-field" },
+                h("span", { className: "hm-fieldLabel" }, t("engine.embeddingBaseURL")),
+                h(
+                  "span",
+                  { className: "hm-inputWrap" },
+                  h("input", {
+                    className: "hm-input",
+                    type: "text",
+                    value: engine.embeddingBaseURL,
+                    placeholder: "https://api.openai.com/v1",
+                    "aria-label": t("engine.embeddingBaseURL"),
+                    onChange: (event) => patchEngine({ embeddingBaseURL: event.target.value })
+                  })
+                )
+              ),
+              h(
+                "label",
+                { className: "hm-field" },
+                h("span", { className: "hm-fieldLabel" }, t("engine.embeddingModel")),
+                h(
+                  "span",
+                  { className: "hm-inputWrap" },
+                  h("input", {
+                    className: "hm-input",
+                    type: "text",
+                    value: engine.embeddingModel,
+                    placeholder: "text-embedding-3-small",
+                    "aria-label": t("engine.embeddingModel"),
+                    onChange: (event) => patchEngine({ embeddingModel: event.target.value })
+                  })
+                )
+              ),
+              h(
+                "label",
+                { className: "hm-field" },
+                h("span", { className: "hm-fieldLabel" }, t("engine.embeddingApiKey")),
+                h(
+                  "span",
+                  { className: "hm-inputWrap" },
+                  h("input", {
+                    className: "hm-input",
+                    type: "password",
+                    value: engine.embeddingApiKey,
+                    placeholder: engine.embeddingHasApiKey ? t("engine.embeddingApiKeyKept") : "sk-...",
+                    "aria-label": t("engine.embeddingApiKey"),
+                    onChange: (event) => patchEngine({ embeddingApiKey: event.target.value })
+                  })
+                )
+              ),
+              h(
+                "label",
+                { className: "hm-field" },
+                h("span", { className: "hm-fieldLabel" }, t("engine.embeddingDims")),
+                h(
+                  "span",
+                  { className: "hm-inputWrap" },
+                  h("input", {
+                    className: "hm-input",
+                    type: "number",
+                    min: "64",
+                    max: "8192",
+                    step: "1",
+                    value: engine.embeddingDims,
+                    "aria-label": t("engine.embeddingDims"),
+                    onChange: (event) => patchEngine({ embeddingDims: event.target.value })
+                  })
+                )
+              )
+            ),
+            h("p", { className: "hm-muted" }, t("engine.embeddingDimsHint"))
+          ) : null
+        ),
+        h(
+          "div",
+          { className: "hm-engineSection" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "hm-advancedToggle",
+              "aria-expanded": engineAdvancedOpen ? "true" : "false",
+              onClick: () => {
+                setEngineAdvancedOpen((value) => !value);
+              }
+            },
+            h("span", null, engineAdvancedOpen ? t("engine.hideAdvanced") : t("engine.advanced")),
+            hasCustomAdvanced ? h("span", { className: "hm-tabDot", "aria-hidden": "true" }) : null
+          ),
+          engineAdvancedOpen ? h(
+            "div",
+            { className: "hm-engineGrid" },
+            h(
+              "label",
+              { className: "hm-field" },
+              h("span", { className: "hm-fieldLabel" }, t("engine.maxTokens")),
+              h(
+                "span",
+                { className: "hm-inputWrap" },
+                h("input", {
+                  className: "hm-input",
+                  type: "number",
+                  min: "256",
+                  step: "256",
+                  value: engine.maxTokens,
+                  onChange: (event) => patchEngine({ maxTokens: event.target.value })
+                })
+              )
+            ),
+            h(
+              "label",
+              { className: "hm-field", title: t("engine.outputTokenHint") },
+              h("span", { className: "hm-fieldLabel" }, t("engine.outputTokenParam")),
+              h(
+                "span",
+                { className: "hm-inputWrap" },
+                h(
+                  "select",
+                  {
+                    className: "hm-input hm-inputSelect",
+                    value: engine.outputTokenParameter === "max_completion_tokens" ? "max_completion_tokens" : "max_tokens",
+                    onChange: (event) => patchEngine({ outputTokenParameter: event.target.value })
+                  },
+                  h("option", { value: "max_tokens" }, "max_tokens"),
+                  h("option", { value: "max_completion_tokens" }, "max_completion_tokens")
+                )
+              )
+            ),
+            h(
+              "label",
+              { className: "hm-field" },
+              h("span", { className: "hm-fieldLabel" }, t("engine.timeoutMs")),
+              h(
+                "span",
+                { className: "hm-inputWrap" },
+                h("input", {
+                  className: "hm-input",
+                  type: "number",
+                  min: "1000",
+                  step: "1000",
+                  value: engine.timeoutMs,
+                  onChange: (event) => patchEngine({ timeoutMs: event.target.value })
+                })
+              )
+            ),
+            h(
+              "label",
+              { className: "hm-field" },
+              h("span", { className: "hm-fieldLabel" }, t("engine.halfLife")),
+              h(
+                "span",
+                { className: "hm-inputWrap" },
+                h("input", {
+                  className: "hm-input",
+                  type: "number",
+                  min: "0",
+                  step: "1",
+                  value: engine.halfLifeDays,
+                  onChange: (event) => patchEngine({ halfLifeDays: event.target.value })
+                })
+              )
+            ),
+            h(
+              "label",
+              { className: "hm-field" },
+              h("span", { className: "hm-fieldLabel" }, t("engine.concurrency")),
+              h(
+                "span",
+                { className: "hm-inputWrap" },
+                h("input", {
+                  className: "hm-input",
+                  type: "number",
+                  min: "1",
+                  max: "4",
+                  step: "1",
+                  value: engine.concurrency,
+                  onChange: (event) => patchEngine({ concurrency: event.target.value })
+                })
+              )
+            ),
+            h(
+              "label",
+              { className: "hm-field" },
+              h("span", { className: "hm-fieldLabel" }, t("engine.maxPerDrain")),
+              h(
+                "span",
+                { className: "hm-inputWrap" },
+                h("input", {
+                  className: "hm-input",
+                  type: "number",
+                  min: "1",
+                  max: "50",
+                  step: "1",
+                  value: engine.maxPerDrain,
+                  onChange: (event) => patchEngine({ maxPerDrain: event.target.value })
+                })
+              )
+            ),
+            h(
+              "label",
+              { className: "hm-field" },
+              h("span", { className: "hm-fieldLabel" }, t("engine.maxAttempts")),
+              h(
+                "span",
+                { className: "hm-inputWrap" },
+                h("input", {
+                  className: "hm-input",
+                  type: "number",
+                  min: "1",
+                  max: "50",
+                  step: "1",
+                  value: engine.maxAttempts,
+                  onChange: (event) => patchEngine({ maxAttempts: event.target.value })
+                })
+              )
+            )
+          ) : null
+        ),
         h(
           "div",
           { className: "hm-row" },
-          h(
-            ui.Button,
-            { size: "sm", variant: "primary", disabled: engineBusy, onClick: () => {
+          h(ui.Button, {
+            size: "sm",
+            variant: engineDirty ? "primary" : "outline",
+            className: "hm-btnStable-wide",
+            disabled: engineBusy,
+            onClick: () => {
               void saveEngine();
-            } },
-            engineBusy ? t("engine.saving") : t("engine.save")
-          )
+            }
+          }, engineBusy ? t("engine.saving") : engineSaved ? `✓ ${t("engine.savedBtn")}` : t("engine.save")),
+          engineSaved ? h("span", { className: "hm-dupeHint hm-fileStatus", role: "status" }, t("engine.saved")) : null
         ),
         engineError !== "" ? h("p", { className: "hm-error", role: "alert" }, t("engine.failed", { message: engineError })) : null
       ) : null
@@ -4610,6 +6572,17 @@ function SettingsSection(props) {
   const repoUrl = (() => {
     const raw = typeof status?.package?.repoUrl === "string" ? status.package.repoUrl : "";
     return raw.replace(/\.git$/, "");
+  })();
+  const issuesUrl = (() => {
+    const explicit = typeof status?.package?.issuesUrl === "string" ? status.package.issuesUrl.trim() : "";
+    if (explicit !== "") return explicit;
+    return repoUrl !== "" ? `${repoUrl}/issues` : "";
+  })();
+  const newIssueUrl = issuesUrl !== "" ? `${issuesUrl.replace(/\/$/, "")}/new` : "";
+  const homepageUrl = (() => {
+    const explicit = typeof status?.package?.homepage === "string" ? status.package.homepage.trim() : "";
+    if (explicit !== "") return explicit;
+    return repoUrl !== "" ? `${repoUrl}#readme` : "";
   })();
   const renderAutoNotice = () => {
     if (autoUpdate === null || autoUpdate.behind !== true || autoUpdate.latest === "") return null;
@@ -4649,44 +6622,191 @@ function SettingsSection(props) {
       t("update.latest", { current: updateResult.current || "", latest: updateResult.latest })
     );
   };
-  const renderFooter = () => h(
-    "footer",
-    { className: "hm-footer" },
-    h(
-      "div",
-      { className: "hm-footerLeft" },
-      repoUrl !== "" ? h("a", {
-        className: "hm-footerLink",
-        href: repoUrl,
-        target: "_blank",
-        rel: "noopener noreferrer",
-        "aria-label": t("update.repo"),
-        title: repoUrl
-      }, h(GitHubMark, { size: 16 })) : null,
-      renderAutoNotice()
-    ),
-    h(
-      "div",
-      { className: "hm-footerRight" },
-      renderUpdateResult(),
-      installResult?.error ? h("span", { className: "hm-footerResult hm-error", title: installResult.error }, t("update.installFailed")) : installResult ? h("span", { className: "hm-footerResult" }, t("update.installed", { version: installResult.version })) : null,
-      updateResult?.behind === true && !installResult ? h(ui.Button, {
-        size: "sm",
-        disabled: installing || checking,
-        onClick: () => {
-          void installUpdate();
-        }
-      }, installing ? t("update.installing") : t("update.install", { version: updateResult?.latest ?? "" })) : null,
-      h(ui.Button, {
-        size: "sm",
-        variant: "outline",
-        disabled: checking || installing,
-        onClick: () => {
-          void checkUpdate();
-        }
-      }, checking ? t("update.checking") : t("update.check"))
-    )
-  );
+  const renderAboutBody = () => {
+    const pkgVersion = typeof status?.package?.version === "string" && status.package.version !== "" ? `v${status.package.version}` : t("diag.unknown");
+    const sdkVer = sidecar?.sdkVersion || sidecar?.targetSdkVersion || "";
+    const changelog = asArray(status?.package?.changelog);
+    const remoteUpdate = updateResult?.behind === true ? updateResult : autoUpdate?.behind === true ? autoUpdate : null;
+    const remoteNotes = typeof remoteUpdate?.notes === "string" ? remoteUpdate.notes.trim() : "";
+    const versionCard = h(
+      "section",
+      { key: "about-version", className: "hm-card" },
+      h(
+        "div",
+        { className: "hm-cardHead" },
+        h("h2", { className: "hm-h2" }, t("about.versionTitle")),
+        h(ui.Tag, { tone: "neutral" }, pkgVersion)
+      ),
+      h(
+        "dl",
+        { className: "hm-grid" },
+        h(
+          "div",
+          { className: "hm-field" },
+          h("span", { className: "hm-fieldLabel" }, t("about.pluginVersion")),
+          h("span", { className: "hm-fieldValue hm-mono" }, `${status?.package?.name || "dsh-hy-memory"} ${pkgVersion}`)
+        ),
+        h(
+          "div",
+          { className: "hm-field" },
+          h("span", { className: "hm-fieldLabel" }, t("about.sdkVersion")),
+          h("span", { className: "hm-fieldValue hm-mono" }, sdkVer !== "" ? `hy-memory v${sdkVer}` : t("diag.unknown"))
+        ),
+        h(
+          "div",
+          { className: "hm-field" },
+          h("span", { className: "hm-fieldLabel" }, t("about.runningMode")),
+          h("span", { className: "hm-fieldValue" }, bridgeMode ? t("backend.active.memhub") : t("backend.active.local"))
+        )
+      ),
+      renderAutoNotice(),
+      h(
+        "div",
+        { className: "hm-dupeRow" },
+        h(ui.Button, {
+          size: "sm",
+          variant: "outline",
+          className: "hm-btnStable",
+          disabled: checking || installing,
+          onClick: () => {
+            void checkUpdate();
+          }
+        }, checking ? t("update.checking") : t("update.check")),
+        updateResult?.behind === true && !installResult ? h(ui.Button, {
+          size: "sm",
+          variant: "primary",
+          disabled: installing || checking,
+          onClick: () => {
+            void installUpdate();
+          }
+        }, installing ? t("update.installing") : t("update.install", { version: updateResult?.latest ?? "" })) : null,
+        renderUpdateResult(),
+        installResult?.error ? h("span", { className: "hm-footerResult hm-error", title: installResult.error }, t("update.installFailed")) : installResult ? h("span", { className: "hm-footerResult hm-fileStatus" }, `✓ ${t("update.installed", { version: installResult.version })}`) : null
+      ),
+      remoteNotes !== "" ? h(
+        "div",
+        { className: "hm-remoteNotes" },
+        h("span", { className: "hm-remoteNotesTitle" }, t("about.remoteNotesTitle", { version: remoteUpdate.latest })),
+        h("pre", { className: "hm-remoteNotesBody" }, remoteNotes)
+      ) : null
+    );
+    const changelogCard = h(
+      "section",
+      { key: "about-changelog", className: "hm-card" },
+      h(
+        "div",
+        { className: "hm-cardHead" },
+        h("h2", { className: "hm-h2" }, t("about.changelogTitle"))
+      ),
+      changelog.length === 0 ? h("p", { className: "hm-muted" }, t("about.changelogEmpty")) : h(
+        "div",
+        { className: "hm-aboutReleases" },
+        changelog.map((release, index) => {
+          const ver = String(release?.version ?? "");
+          const sections = asArray(release?.sections);
+          return h(
+            "details",
+            {
+              key: `${ver}-${index}`,
+              className: "hm-release",
+              open: index === 0 ? true : void 0
+            },
+            h(
+              "summary",
+              { className: "hm-releaseHead" },
+              h("span", { className: "hm-releaseVer" }, `v${ver}`),
+              index === 0 ? h(ui.Tag, { tone: "info" }, t("about.latestBadge")) : null,
+              release?.date ? h("span", { className: "hm-meta" }, String(release.date)) : null,
+              release?.summary ? h("span", { className: "hm-releaseSummary" }, String(release.summary)) : null
+            ),
+            h(
+              "div",
+              { className: "hm-releaseBody" },
+              release?.summary ? h("p", { className: "hm-muted" }, String(release.summary)) : null,
+              sections.map((section, sIdx) => h(
+                "div",
+                { key: `${ver}-s-${sIdx}` },
+                section?.title ? h("p", { className: "hm-releaseSectionTitle" }, String(section.title)) : null,
+                h(
+                  "ul",
+                  { className: "hm-releaseList" },
+                  asArray(section?.items).map((entry, iIdx) => {
+                    const lead = typeof entry === "string" ? "" : String(entry?.lead ?? "");
+                    const body = typeof entry === "string" ? entry : String(entry?.body ?? "");
+                    return h(
+                      "li",
+                      { key: `${ver}-${sIdx}-${iIdx}` },
+                      lead !== "" ? h("strong", null, body !== "" ? `${lead}：` : lead) : null,
+                      body
+                    );
+                  })
+                )
+              ))
+            )
+          );
+        })
+      )
+    );
+    const guideItems = [
+      { key: "recall", icon: "sparkles", title: t("about.how.recallTitle"), desc: t("about.how.recallDesc") },
+      { key: "capture", icon: "layers", title: t("about.how.captureTitle"), desc: t("about.how.captureDesc") },
+      { key: "engine", icon: "sliders", title: t("about.how.engineTitle"), desc: t("about.how.engineDesc") },
+      { key: "data", icon: "database", title: t("about.how.dataTitle"), desc: t("about.how.dataDesc") }
+    ];
+    const guideCard = h(
+      "section",
+      { key: "about-guide", className: "hm-card" },
+      h(
+        "div",
+        { className: "hm-cardHead" },
+        h("h2", { className: "hm-h2" }, t("about.guideTitle"))
+      ),
+      h("p", { className: "hm-muted" }, t("about.whatDesc")),
+      h(
+        "div",
+        { className: "hm-guideList" },
+        guideItems.map((entry) => h(
+          "div",
+          { key: entry.key, className: "hm-guideItem" },
+          h(
+            "div",
+            { className: "hm-guideHead" },
+            h("span", { className: "hm-guideIcon", "aria-hidden": "true" }, h(Icon, { name: entry.icon, size: 14 })),
+            h("strong", null, entry.title)
+          ),
+          h("p", null, entry.desc)
+        ))
+      )
+    );
+    const linksCard = h(
+      "section",
+      { key: "about-links", className: "hm-card" },
+      h(
+        "div",
+        { className: "hm-cardHead" },
+        h("h2", { className: "hm-h2" }, t("about.linksTitle"))
+      ),
+      h(
+        "div",
+        { className: "hm-aboutLinks" },
+        repoUrl !== "" ? h("a", {
+          className: "hm-aboutLinkBtn",
+          href: repoUrl,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          "aria-label": t("update.repo"),
+          title: repoUrl
+        }, h(GitHubMark, { size: 15 }), t("about.repoLink")) : null,
+        newIssueUrl !== "" ? h("a", {
+          className: "hm-aboutLinkBtn",
+          href: newIssueUrl,
+          target: "_blank",
+          rel: "noopener noreferrer"
+        }, t("about.newIssue")) : null
+      )
+    );
+    return [versionCard, changelogCard, guideCard, linksCard];
+  };
   if (masterOff) {
     return h(
       "section",
@@ -4695,6 +6815,51 @@ function SettingsSection(props) {
       renderHeader()
     );
   }
+  if (bridgeMode) {
+    return h(
+      "section",
+      { className: "hm-panel", "aria-label": t("section.title") },
+      panelStyles(),
+      renderHeader(),
+      renderSidecarBanner(),
+      renderBridgeTabs(),
+      h(
+        "div",
+        {
+          role: "tabpanel",
+          id: `hy-memory-panel-${bridgeTab}`,
+          "aria-labelledby": `hy-memory-tab-${bridgeTab}`,
+          className: "hm-panelBody"
+        },
+        bridgeTab === "about" ? renderAboutBody() : [renderBackendModeCard(), renderBridgeUsage()]
+      ),
+      bridgeTab === "about" ? null : renderActivity(),
+      renderEraseModal()
+    );
+  }
+  const renderUndoBar = () => {
+    if (pendingDelete === null && undoError === "") return null;
+    return h(
+      "div",
+      { className: "hm-undoBar", role: "status" },
+      h(
+        "span",
+        { className: `hm-undoText${undoError !== "" ? " hm-error" : ""}` },
+        undoError !== "" ? undoError : t("row.deletedUndoHint")
+      ),
+      pendingDelete !== null ? h(ui.Button, {
+        size: "sm",
+        variant: "primary",
+        onClick: undoPendingDelete
+      }, t("row.undo")) : h(ui.Button, {
+        size: "sm",
+        variant: "ghost",
+        onClick: () => {
+          setUndoError("");
+        }
+      }, t("common.close"))
+    );
+  };
   return h(
     "section",
     { className: "hm-panel", "aria-label": t("section.title") },
@@ -4712,9 +6877,7 @@ function SettingsSection(props) {
       },
       renderTabBody()
     ),
-    // Activity belongs to the memory views: it explains what the rows above did.
-    tab === "engine" ? null : renderActivity(),
-    renderFooter(),
+    renderUndoBar(),
     renderDeleteModal(),
     renderForgetModal(),
     renderDupeModal(),
@@ -4727,6 +6890,11 @@ function SettingsSection(props) {
 
 // client-src/session-panel.js
 var React3 = __toESM(require("react"), 1);
+var COPY_FEEDBACK_MS2 = 2e3;
+var RECALL_POLL_MS = 12e3;
+function isImeComposing2(event) {
+  return event?.isComposing === true || event?.nativeEvent?.isComposing === true || event?.keyCode === 229;
+}
 function settledList(result) {
   if (result.status === "fulfilled") {
     const data = result.value;
@@ -4738,6 +6906,19 @@ function settledList(result) {
 function headList() {
   return { loading: true, error: "", items: [], total: 0 };
 }
+function tierBadgeLabel(t, tier) {
+  if (tier === "personal") return t("tabs.personal");
+  if (tier === "project") return t("tabs.project");
+  if (tier === "session") return t("tabs.session");
+  if (tier === "memhub") return "MemHub";
+  return tier || "";
+}
+function layerLabel(t, layer) {
+  if (!layer || layer === "l2_fact" || layer === "core") return "";
+  const key = `personal.layer.${layer}`;
+  const value = t(key);
+  return value === key ? layer : value;
+}
 function SessionMemoryView(props) {
   const t = typeof props.t === "function" ? props.t : typeof props.translate === "function" ? props.translate : (key) => key;
   const sessionId = typeof props.sessionId === "string" ? props.sessionId : "";
@@ -4746,10 +6927,62 @@ function SessionMemoryView(props) {
   const [statusError, setStatusError] = React3.useState("");
   const [sessionList, setSessionList] = React3.useState(headList);
   const [projectList, setProjectList] = React3.useState(headList);
+  const [narratives, setNarratives] = React3.useState([]);
+  const [latestRecall, setLatestRecall] = React3.useState(null);
+  const [rawRecallOpen, setRawRecallOpen] = React3.useState(false);
+  const [activeTab, setActiveTab] = React3.useState("session");
+  const [projectFilter, setProjectFilter] = React3.useState("");
+  const [expandedId, setExpandedId] = React3.useState("");
+  const [copiedId, setCopiedId] = React3.useState("");
+  const [sessionCopied, setSessionCopied] = React3.useState(false);
+  const [disabledProjects, setDisabledProjects] = React3.useState(null);
+  const [captureBusy, setCaptureBusy] = React3.useState(false);
+  const [captureSaved, setCaptureSaved] = React3.useState(false);
   const [tick, setTick] = React3.useState(0);
+  const [refreshing, setRefreshing] = React3.useState(false);
+  const [refreshDone, setRefreshDone] = React3.useState(false);
+  const refreshDoneTimer = React3.useRef(null);
+  const copyTimer = React3.useRef(null);
+  const sessionCopyTimer = React3.useRef(null);
+  const captureSavedTimer = React3.useRef(null);
   const now = Date.now();
+  React3.useEffect(() => () => {
+    if (refreshDoneTimer.current !== null) clearTimeout(refreshDoneTimer.current);
+    if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    if (sessionCopyTimer.current !== null) clearTimeout(sessionCopyTimer.current);
+    if (captureSavedTimer.current !== null) clearTimeout(captureSavedTimer.current);
+  }, []);
   React3.useEffect(() => {
     let cancelled = false;
+    api.loadSettings().then((settings) => {
+      if (cancelled) return;
+      setDisabledProjects(asArray(settings?.permissions?.disabledCaptureProjects).filter((key) => typeof key === "string" && key !== ""));
+    }).catch(() => {
+      if (!cancelled) setDisabledProjects([]);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const readLatestRecall = React3.useCallback(async () => {
+    try {
+      const data = await api.injected(sessionId !== "" ? { sessionId } : {});
+      return data?.found === true ? data : null;
+    } catch {
+      return null;
+    }
+  }, [sessionId]);
+  React3.useEffect(() => {
+    let cancelled = false;
+    const manual = tick > 0;
+    if (manual) {
+      setRefreshing(true);
+      setRefreshDone(false);
+      if (refreshDoneTimer.current !== null) {
+        clearTimeout(refreshDoneTimer.current);
+        refreshDoneTimer.current = null;
+      }
+    }
     setStatusError("");
     setSessionList(headList);
     setProjectList(headList);
@@ -4762,25 +6995,276 @@ function SessionMemoryView(props) {
         setStatusError(errorMessage(error));
         setSessionList((prev) => ({ ...prev, loading: false, error: errorMessage(error) }));
         setProjectList((prev) => ({ ...prev, loading: false, error: errorMessage(error) }));
+        if (manual) setRefreshing(false);
         return;
       }
       if (cancelled) return;
       setStatus(current ?? null);
-      const projectKey = current?.project?.key ?? "";
+      const recallPromise = readLatestRecall();
+      if (current?.backend?.active === "memhub") {
+        const recall = await recallPromise;
+        if (cancelled) return;
+        setLatestRecall(recall);
+        setNarratives([]);
+        setSessionList({ loading: false, error: "", items: [], total: 0 });
+        setProjectList({ loading: false, error: "", items: [], total: 0 });
+        if (manual) {
+          setRefreshing(false);
+          setRefreshDone(true);
+          refreshDoneTimer.current = setTimeout(() => {
+            refreshDoneTimer.current = null;
+            setRefreshDone(false);
+          }, 1800);
+        }
+        return;
+      }
+      const projectKey2 = current?.project?.key ?? "";
       const results = await Promise.allSettled([
         sessionId === "" ? Promise.reject(new Error(t("session.noSession"))) : api.list({ tier: "session", sessionId, limit: 100 }),
-        api.list({ tier: "project", ...projectKey === "" ? {} : { projectKey }, limit: 100 })
+        api.list({ tier: "project", ...projectKey2 === "" ? {} : { projectKey: projectKey2 }, limit: 100 }),
+        api.narratives(),
+        recallPromise
       ]);
       if (cancelled) return;
       setSessionList(settledList(results[0]));
       setProjectList(settledList(results[1]));
+      if (results[2].status === "fulfilled") {
+        setNarratives(asArray(results[2].value?.items));
+      } else {
+        setNarratives([]);
+      }
+      if (results[3].status === "fulfilled") {
+        setLatestRecall(results[3].value);
+      }
+      if (manual) {
+        setRefreshing(false);
+        setRefreshDone(true);
+        refreshDoneTimer.current = setTimeout(() => {
+          refreshDoneTimer.current = null;
+          setRefreshDone(false);
+        }, 1800);
+      }
     };
     void run();
     return () => {
       cancelled = true;
     };
-  }, [sessionId, tick]);
-  const renderRows = (list, emptyKey) => {
+  }, [sessionId, tick, readLatestRecall]);
+  React3.useEffect(() => {
+    const timer = setInterval(() => {
+      void readLatestRecall().then((data) => {
+        if (data !== null) setLatestRecall(data);
+      });
+    }, RECALL_POLL_MS);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [readLatestRecall]);
+  const bridgeMode = status?.backend?.active === "memhub";
+  const broker = status?.backend?.broker ?? null;
+  const projectKey = typeof status?.project?.key === "string" ? status.project.key : "";
+  const projectTitle = typeof status?.project?.title === "string" && status.project.title !== "" ? status.project.title : projectKey !== "" ? shortId(projectKey) : t("session.tabTitle");
+  const projectPath = typeof status?.project?.path === "string" ? status.project.path : "";
+  const modelName = status?.model?.model || status?.model?.dshDefault?.model || "";
+  const captureDisabled = projectKey !== "" && Array.isArray(disabledProjects) && disabledProjects.includes(projectKey);
+  const toggleProjectCapture = async () => {
+    if (captureBusy || projectKey === "" || disabledProjects === null) return;
+    const nextDisabled = !captureDisabled;
+    const updated = nextDisabled ? disabledProjects.includes(projectKey) ? disabledProjects : [...disabledProjects, projectKey] : disabledProjects.filter((key) => key !== projectKey);
+    setCaptureBusy(true);
+    setCaptureSaved(false);
+    if (captureSavedTimer.current !== null) {
+      clearTimeout(captureSavedTimer.current);
+      captureSavedTimer.current = null;
+    }
+    try {
+      const data = await api.setSettings({ permissions: { disabledCaptureProjects: updated } });
+      const saved = data?.settings?.permissions?.disabledCaptureProjects;
+      setDisabledProjects(Array.isArray(saved) ? saved.filter((key) => typeof key === "string" && key !== "") : updated);
+      setCaptureSaved(true);
+      captureSavedTimer.current = setTimeout(() => {
+        captureSavedTimer.current = null;
+        setCaptureSaved(false);
+      }, COPY_FEEDBACK_MS2);
+    } catch {
+    } finally {
+      setCaptureBusy(false);
+    }
+  };
+  const copySessionId = async () => {
+    if (sessionId === "") return;
+    const ok = await copyToClipboard(sessionId);
+    if (!ok) return;
+    setSessionCopied(true);
+    if (sessionCopyTimer.current !== null) clearTimeout(sessionCopyTimer.current);
+    sessionCopyTimer.current = setTimeout(() => {
+      sessionCopyTimer.current = null;
+      setSessionCopied(false);
+    }, COPY_FEEDBACK_MS2);
+  };
+  const copyMemory = async (item) => {
+    const ok = await copyToClipboard(item.content);
+    if (!ok) return;
+    setCopiedId(item.id);
+    if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => {
+      copyTimer.current = null;
+      setCopiedId("");
+    }, COPY_FEEDBACK_MS2);
+  };
+  const renderHeader = () => {
+    const stateDotVal = bridgeMode ? broker?.ok === true ? "done" : broker?.running === true ? "warning" : "error" : dotState(status?.sidecar?.state);
+    const stateText = bridgeMode ? broker?.ok === true ? `${t("backend.active.memhub")}${broker?.port ? ` :${broker.port}` : ""}` : `${t("backend.active.memhub")} · ${t("bridge.offline")}` : stateLabel(t, status?.sidecar?.state);
+    return h(
+      "header",
+      { className: "hm-sideHeader" },
+      h(
+        "div",
+        { className: "hm-sideTopRow" },
+        h(
+          "div",
+          { className: "hm-sideTitleGroup" },
+          h(PluginMark, { size: 17 }),
+          h("h2", { className: "hm-sideProject", title: projectPath || projectTitle }, projectTitle)
+        ),
+        h("button", {
+          type: "button",
+          className: `hm-iconButton${refreshDone ? " hm-iconButton-done" : ""}${refreshing ? " hm-iconButton-spin" : ""}`,
+          "aria-label": t("common.refresh"),
+          "aria-busy": refreshing ? "true" : void 0,
+          title: refreshDone ? `✓ ${t("common.refreshed")}` : t("common.refresh"),
+          disabled: refreshing,
+          onClick: () => {
+            setTick((value) => value + 1);
+          }
+        }, h(Icon, { name: refreshDone ? "check" : "refresh", size: 14 }))
+      ),
+      h(
+        "div",
+        { className: "hm-sideBadges" },
+        h(
+          "span",
+          { className: "hm-counts" },
+          h(ui.StateDot, { state: stateDotVal }),
+          h("span", null, stateText),
+          !bridgeMode && modelName !== "" ? h(
+            React3.Fragment,
+            null,
+            h("span", { className: "hm-headerSep", "aria-hidden": "true" }, "·"),
+            h("span", { className: "hm-mono" }, modelName)
+          ) : null
+        ),
+        sessionId !== "" ? h(
+          "button",
+          {
+            type: "button",
+            className: "hm-sideChip",
+            title: t("sidebar.copySession", { id: sessionId }),
+            onClick: () => {
+              void copySessionId();
+            }
+          },
+          h(Icon, { name: "hash", size: 11 }),
+          h("span", { className: "hm-sideChipMono" }, sessionCopied ? `✓ ${t("row.copied")}` : sessionId)
+        ) : null,
+        !bridgeMode && projectKey !== "" && disabledProjects !== null ? h(
+          "button",
+          {
+            type: "button",
+            className: "hm-sideChip",
+            "data-state": captureDisabled ? "paused" : "active",
+            disabled: captureBusy,
+            title: t("capture.disabledHint"),
+            onClick: () => {
+              void toggleProjectCapture();
+            }
+          },
+          captureSaved ? `✓ ${captureDisabled ? t("sidebar.capturePaused") : t("sidebar.captureActive")}` : captureDisabled ? t("sidebar.capturePaused") : t("sidebar.captureActive")
+        ) : null
+      )
+    );
+  };
+  const renderLatestRecall = () => {
+    if (latestRecall === null || latestRecall.found !== true) return null;
+    const items = asArray(latestRecall.items);
+    const rawText = typeof latestRecall.text === "string" ? latestRecall.text.trim() : "";
+    if (items.length === 0 && rawText === "") return null;
+    const tokens = asNumber(latestRecall.tokens);
+    const usageItems = asArray(latestRecall.usage?.items);
+    const usageSignalFor = (id) => {
+      const hit = usageItems.find((entry) => entry?.id === id);
+      return hit?.signal ?? latestRecall.usage?.signal ?? "";
+    };
+    return h(
+      "section",
+      { className: "hm-sideRecallCard", "aria-label": t("sidebar.latestRecall") },
+      h(
+        "div",
+        { className: "hm-cardHead" },
+        h(
+          "div",
+          { className: "hm-counts" },
+          h(Icon, { name: "sparkles", size: 13 }),
+          h("strong", { className: "hm-h2" }, t("sidebar.latestRecall")),
+          h("span", { className: "hm-meta" }, t("sidebar.recallSummary", {
+            n: items.length,
+            tokens: formatTokens(tokens)
+          })),
+          latestRecall.at ? h("span", { className: "hm-meta" }, `· ${timeText(t, latestRecall.at, now)}`) : null
+        ),
+        rawText !== "" ? h(ui.Button, {
+          size: "sm",
+          variant: "ghost",
+          onClick: () => {
+            setRawRecallOpen((value) => !value);
+          }
+        }, rawRecallOpen ? t("common.hideDetails") : t("sidebar.rawRecall")) : null
+      ),
+      latestRecall.query ? h("p", { className: "hm-muted", title: latestRecall.query }, t("sidebar.recallQuery", { query: latestRecall.query })) : null,
+      items.length > 0 ? h(
+        "ul",
+        { className: "hm-sideRecallList" },
+        items.slice(0, 6).map((item, idx) => {
+          const tierTag = tierBadgeLabel(t, item.tier);
+          const used = usageSignalFor(item.id) === "likely_used";
+          return h(
+            "li",
+            { key: `${item.id || idx}-${idx}`, className: "hm-sideRecallItem" },
+            h(
+              "div",
+              { className: "hm-sideRecallMeta" },
+              tierTag !== "" ? h(ui.Tag, { tone: "neutral" }, tierTag) : null,
+              typeof item.score === "number" ? h("span", null, item.score.toFixed(2)) : null,
+              used ? h(ui.Tag, { tone: "success" }, t("sidebar.usedBadge")) : null
+            ),
+            item.preview ? h("p", { className: "hm-sideRecallPreview" }, item.preview) : null
+          );
+        })
+      ) : null,
+      rawRecallOpen && rawText !== "" ? h("pre", { className: "hm-pre hm-injectedText" }, rawText) : null
+    );
+  };
+  const renderSessionNarratives = () => {
+    const matched = sessionId !== "" ? narratives.filter((entry) => entry.sessionId === sessionId) : [];
+    if (matched.length === 0) return null;
+    return h(
+      "div",
+      { className: "hm-narratives" },
+      matched.slice(0, 2).map((item) => h(
+        "details",
+        { key: item.id, className: "hm-narrative" },
+        h(
+          "summary",
+          { className: "hm-narrativeHead" },
+          h(Icon, { name: "layers", size: 13 }),
+          h("span", null, t("narrative.title")),
+          item.at ? h("span", { className: "hm-narrativeTime" }, timeText(t, item.at, now)) : null
+        ),
+        h("p", { className: "hm-narrativeText" }, item.text)
+      ))
+    );
+  };
+  const renderRows = (list, emptyKey, itemsOverride) => {
     if (list.loading) {
       return h(
         "div",
@@ -4796,71 +7280,376 @@ function SessionMemoryView(props) {
         h("p", { className: "hm-error" }, t("session.error", { message: list.error }))
       );
     }
-    if (list.items.length === 0) {
+    const items = itemsOverride ?? list.items;
+    if (items.length === 0) {
       return h("div", { className: "hm-empty" }, t(emptyKey));
     }
-    return h("ul", { className: "hm-rows" }, list.items.map((item) => h(
-      "li",
-      {
-        key: item.id,
-        className: "hm-rowCard"
-      },
-      h("p", { className: "hm-content" }, item.content === "" ? t("row.noContent") : item.content),
-      h(
-        "div",
-        { className: "hm-meta" },
-        item.layer !== "" ? h(ui.Tag, { key: "layer", tone: "neutral" }, `${t("row.layer")}: ${item.layer}`) : null,
-        item.updatedAt ? h("span", { key: "time" }, t("row.updatedAt", { time: timeText(t, item.updatedAt, now) })) : null
-      )
-    )));
+    return h("ul", { className: "hm-files" }, items.map((item) => {
+      const expanded = expandedId === item.id;
+      const badge = layerLabel(t, item.layer);
+      return h(
+        "li",
+        {
+          key: item.id,
+          className: `hm-pCard${expanded ? " hm-pCard-open" : ""}`
+        },
+        h(
+          "div",
+          {
+            className: "hm-pCardMain",
+            role: "button",
+            tabIndex: 0,
+            "aria-expanded": expanded ? "true" : "false",
+            "aria-label": t("row.expand"),
+            onClick: () => {
+              setExpandedId((prev) => prev === item.id ? "" : item.id);
+            },
+            onKeyDown: (event) => {
+              if (isImeComposing2(event)) return;
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              setExpandedId((prev) => prev === item.id ? "" : item.id);
+            }
+          },
+          h(
+            "p",
+            { className: `hm-pCardText${expanded ? "" : " hm-pCardText-clamp"}` },
+            item.content === "" ? t("row.noContent") : item.content
+          )
+        ),
+        h(
+          "div",
+          { className: "hm-sideRowFoot" },
+          h(
+            "div",
+            { className: "hm-meta" },
+            badge !== "" ? h("span", { className: "hm-pLayerTag" }, badge) : null,
+            item.updatedAt ? h("span", null, timeText(t, item.updatedAt, now)) : null
+          ),
+          h("button", {
+            type: "button",
+            className: "hm-sideCopyBtn",
+            onClick: () => {
+              void copyMemory(item);
+            }
+          }, copiedId === item.id ? `✓ ${t("row.copied")}` : t("row.copy"))
+        )
+      );
+    }));
   };
-  const renderSection = (title, list, emptyKey) => h(
-    "section",
-    { className: "hm-card" },
-    h(
-      "div",
-      { className: "hm-cardHead" },
-      h("h2", { className: "hm-h2" }, title),
-      // The API caps the page at 100 rows, so items.length is not the total; and
-      // while loading it is 0, which reads as "no memory here".
-      h("span", { className: "hm-meta" }, list.loading ? "…" : t("counts.total", { n: list.total }))
-    ),
-    renderRows(list, emptyKey)
-  );
+  const filteredProjectItems = projectFilter.trim() === "" ? projectList.items : filterItems(projectList.items, projectFilter);
   return h(
     "section",
     { className: "hm-panel hm-sessionPanel", "aria-label": t("session.tabTitle") },
     panelStyles(),
-    h(
-      "header",
-      { className: "hm-header" },
-      h(
-        "div",
-        null,
-        h("h2", { className: "hm-h2" }, t("session.tabTitle")),
-        h("p", { className: "hm-subtitle" }, t("session.tabDesc"))
-      ),
-      h(
-        "div",
-        { className: "hm-headerActions" },
-        h(ui.Button, { size: "sm", variant: "outline", onClick: () => {
-          setTick((value) => value + 1);
-        } }, t("common.refresh"))
-      )
-    ),
+    renderHeader(),
     statusError !== "" ? h(
       "div",
       { className: "hm-empty", role: "alert" },
       h("p", { className: "hm-error" }, t("session.error", { message: statusError }))
     ) : null,
-    status?.sidecar !== void 0 ? h(
+    renderLatestRecall(),
+    bridgeMode ? h(
+      "section",
+      { className: "hm-card" },
+      h(
+        "div",
+        { className: "hm-cardHead" },
+        h("h2", { className: "hm-h2" }, t("backend.active.memhub")),
+        h(
+          "span",
+          { className: "hm-counts" },
+          h(ui.StateDot, { state: broker?.ok === true ? "done" : broker?.running === true ? "warning" : "error" }),
+          h("span", null, broker?.ok === true ? t("diag.ready") : t("bridge.offline"))
+        )
+      ),
+      h("p", { className: "hm-muted" }, t("bridge.sessionBody"))
+    ) : [
+      h(
+        "div",
+        { key: "seg", className: "hm-workspaceSeg" },
+        h(ui.SegmentedTabs, {
+          items: [
+            {
+              value: "session",
+              label: sessionList.loading ? t("sidebar.tabSession") : `${t("sidebar.tabSession")} (${sessionList.total})`,
+              id: "hy-memory-side-session",
+              panelId: "hy-memory-side-panel-session"
+            },
+            {
+              value: "project",
+              label: projectList.loading ? t("sidebar.tabProject") : `${t("sidebar.tabProject")} (${projectList.total})`,
+              id: "hy-memory-side-project",
+              panelId: "hy-memory-side-panel-project"
+            }
+          ],
+          value: activeTab,
+          onChange: (value) => {
+            setActiveTab(value === "project" ? "project" : "session");
+          },
+          label: t("sidebar.tabsLabel"),
+          size: "sm"
+        })
+      ),
+      activeTab === "session" ? h(
+        "div",
+        { key: "sess-body", className: "hm-block" },
+        renderSessionNarratives(),
+        sessionId === "" ? h("div", { className: "hm-empty" }, t("session.noSession")) : renderRows(sessionList, "session.empty")
+      ) : h(
+        "div",
+        { key: "proj-body", className: "hm-block" },
+        h(
+          "label",
+          { className: "hm-sideFilter" },
+          h(Icon, { name: "search", size: 13 }),
+          h("input", {
+            type: "search",
+            className: "hm-searchInput",
+            value: projectFilter,
+            placeholder: t("sidebar.filterProject"),
+            "aria-label": t("sidebar.filterProject"),
+            onChange: (event) => {
+              setProjectFilter(event.target.value);
+            },
+            onKeyDown: (event) => {
+              if (isImeComposing2(event)) return;
+              if (event.key === "Escape" && projectFilter !== "") setProjectFilter("");
+            }
+          })
+        ),
+        renderRows(projectList, projectFilter.trim() !== "" ? "sidebar.filterEmpty" : "session.emptyProject", filteredProjectItems)
+      )
+    ]
+  );
+}
+
+// client-src/tool-views.js
+var React4 = __toESM(require("react"), 1);
+var MEMORY_TOOL_NAMES = Object.freeze([
+  "memory_search",
+  "memory_add",
+  "memory_list",
+  "memory_update",
+  "memory_delete",
+  "memory_stats",
+  "memory_forget"
+]);
+function safeJsonParse(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+function extractCallArgs(block) {
+  if (!block || typeof block !== "object") return {};
+  const callObj = "kind" in block ? block.call : block;
+  if (callObj?.args && typeof callObj.args === "object" && !Array.isArray(callObj.args)) {
+    return callObj.args;
+  }
+  const parsed = safeJsonParse(callObj?.argsRaw);
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  if (block.args && typeof block.args === "object" && !Array.isArray(block.args)) {
+    return block.args;
+  }
+  return {};
+}
+function extractResultText(block) {
+  if (!block || typeof block !== "object" || !("kind" in block)) return "";
+  const parts = asArray(block.content);
+  const texts = [];
+  for (const part of parts) {
+    if (part?.type === "text" && typeof part.text === "string") texts.push(part.text);
+  }
+  return texts.join("\n").trim();
+}
+function extractResultData(block) {
+  const rawText = extractResultText(block);
+  if (rawText === "") return { rawText: "", data: null };
+  const parsed = safeJsonParse(rawText);
+  if (parsed !== null && typeof parsed === "object") {
+    const inner = "data" in parsed && parsed.data && typeof parsed.data === "object" ? parsed.data : parsed;
+    return { rawText, data: inner };
+  }
+  return { rawText, data: null };
+}
+function clipText(value, max = 64) {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
+}
+function tierName(t, tier) {
+  if (tier === "personal") return t("tabs.personal");
+  if (tier === "project") return t("tabs.project");
+  if (tier === "session") return t("tabs.session");
+  return "";
+}
+function summarizeTierBreakdown(t, items) {
+  const counts = { personal: 0, project: 0, session: 0 };
+  for (const item of items) {
+    const tier = item?.tier;
+    if (tier === "personal" || tier === "project" || tier === "session") counts[tier] += 1;
+  }
+  const parts = [];
+  if (counts.personal > 0) parts.push(`${t("tabs.personal")} ${counts.personal}`);
+  if (counts.project > 0) parts.push(`${t("tabs.project")} ${counts.project}`);
+  if (counts.session > 0) parts.push(`${t("tabs.session")} ${counts.session}`);
+  return parts.join(" · ");
+}
+function buildModel(t, toolName, phase, block) {
+  const done = Boolean(block && typeof block === "object" && "kind" in block);
+  const stopped = done && block.meta?.stopped === true;
+  const isError = done && block.isError === true;
+  const args = extractCallArgs(block);
+  const { rawText, data } = done ? extractResultData(block) : { rawText: "", data: null };
+  const state = isError ? "error" : stopped ? "warning" : done ? "done" : "ongoing";
+  if (toolName === "memory_search") {
+    const query = typeof args.query === "string" ? args.query.trim() : "";
+    const items = asArray(data?.items ?? data?.results);
+    const breakdown = summarizeTierBreakdown(t, items);
+    const title = t("tool.search.title");
+    const detail = query !== "" ? `「${clipText(query, 44)}」` : "";
+    const badge = !done ? t("tool.state.running") : isError ? t("tool.state.failed") : items.length === 0 ? t("tool.search.empty") : breakdown !== "" ? t("tool.search.hitsBreakdown", { n: items.length, breakdown }) : t("tool.search.hits", { n: items.length });
+    return { title, detail, badge, state, items, rawText, textBody: "", isError };
+  }
+  if (toolName === "memory_add") {
+    const tier = typeof data?.tier === "string" ? data.tier : typeof args.tier === "string" ? args.tier : "";
+    const content = typeof args.content === "string" ? args.content : typeof data?.content === "string" ? data.content : "";
+    const label = tierName(t, tier);
+    const title = label !== "" ? t("tool.add.titleTier", { tier: label }) : t("tool.add.title");
+    const detail = clipText(content, 56);
+    const badge = !done ? t("tool.state.writing") : isError ? t("tool.state.failed") : t("tool.add.done");
+    return { title, detail, badge, state, items: [], rawText, textBody: content, tags: asArray(args.tags), isError };
+  }
+  if (toolName === "memory_list") {
+    const tier = typeof args.tier === "string" ? args.tier : "";
+    const items = asArray(data?.items);
+    const total = asNumber(data?.total, items.length);
+    const label = tierName(t, tier);
+    const title = label !== "" ? t("tool.list.titleTier", { tier: label }) : t("tool.list.title");
+    const badge = !done ? t("tool.state.running") : isError ? t("tool.state.failed") : t("counts.total", { n: total });
+    return { title, detail: "", badge, state, items, rawText, textBody: "", isError };
+  }
+  if (toolName === "memory_update") {
+    const content = typeof args.content === "string" ? args.content : "";
+    const title = t("tool.update.title");
+    const detail = clipText(content, 56);
+    const badge = !done ? t("tool.state.writing") : isError ? t("tool.state.failed") : t("tool.update.done");
+    return { title, detail, badge, state, items: [], rawText, textBody: content, isError };
+  }
+  if (toolName === "memory_delete") {
+    const tier = typeof args.tier === "string" ? args.tier : "";
+    const label = tierName(t, tier);
+    const title = label !== "" ? t("tool.delete.titleTier", { tier: label }) : t("tool.delete.title");
+    const detail = typeof args.id === "string" ? clipText(args.id, 32) : "";
+    const badge = !done ? t("tool.state.running") : isError ? t("tool.state.failed") : t("tool.delete.done");
+    return { title, detail, badge, state, items: [], rawText, textBody: "", isError };
+  }
+  if (toolName === "memory_forget") {
+    const title = t("tool.forget.title");
+    const detail = typeof args.id === "string" ? clipText(args.id, 32) : "";
+    const badge = !done ? t("tool.state.running") : isError ? t("tool.state.failed") : t("tool.forget.done");
+    return { title, detail, badge, state, items: [], rawText, textBody: "", isError };
+  }
+  if (toolName === "memory_stats") {
+    const counts = data?.counts ?? data ?? {};
+    const personal = asNumber(counts.personal);
+    const project = asNumber(counts.project);
+    const session = asNumber(counts.session);
+    const title = t("tool.stats.title");
+    const detail = done && !isError ? `${t("tabs.personal")} ${personal} · ${t("tabs.project")} ${project} · ${t("tabs.session")} ${session}` : "";
+    const badge = !done ? t("tool.state.running") : isError ? t("tool.state.failed") : t("counts.total", { n: personal + project + session });
+    return { title, detail, badge, state, items: [], rawText, textBody: "", isError };
+  }
+  return {
+    title: toolName,
+    detail: "",
+    badge: !done ? t("tool.state.running") : isError ? t("tool.state.failed") : "",
+    state,
+    items: [],
+    rawText,
+    textBody: "",
+    isError
+  };
+}
+function MemoryToolCard(props) {
+  const t = typeof props.translate === "function" ? props.translate : typeof props.t === "function" ? props.t : (key) => key;
+  useLocaleSubscription(props);
+  const toolName = typeof props.toolName === "string" ? props.toolName : "";
+  const phase = typeof props.phase === "string" ? props.phase : "";
+  const block = props.block ?? null;
+  const disclosure = typeof props.useDisclosure === "function" ? props.useDisclosure() : null;
+  const [localOpen, setLocalOpen] = React4.useState(false);
+  const open = disclosure && typeof disclosure.open === "boolean" ? disclosure.open : localOpen;
+  const toggle = () => {
+    if (disclosure && typeof disclosure.toggle === "function") {
+      disclosure.toggle();
+    } else if (disclosure && typeof disclosure.setOpen === "function") {
+      disclosure.setOpen(!open);
+    } else {
+      setLocalOpen((value) => !value);
+    }
+  };
+  const model = buildModel(t, toolName, phase, block);
+  const expandable = model.items.length > 0 || model.textBody !== "" || model.isError && model.rawText !== "";
+  return h(
+    "div",
+    { className: "hm-toolCard", "data-state": model.state },
+    panelStyles(),
+    h(
+      "button",
+      {
+        type: "button",
+        className: "hm-toolHead",
+        disabled: !expandable,
+        "aria-expanded": expandable ? open ? "true" : "false" : void 0,
+        onClick: expandable ? toggle : void 0
+      },
+      h("span", { className: "hm-toolIcon", "aria-hidden": "true" }, h(PluginMark, { size: 15 })),
+      h("span", { className: "hm-toolTitle" }, model.title),
+      model.detail !== "" ? h("span", { className: "hm-toolDetail", title: model.detail }, model.detail) : null,
+      h(
+        "span",
+        { className: "hm-toolRight" },
+        model.state === "ongoing" || model.state === "error" ? h(ui.StateDot, { state: model.state }) : null,
+        model.badge !== "" ? h("span", { className: `hm-toolBadge${model.isError ? " hm-error" : ""}` }, model.badge) : null,
+        expandable ? h(
+          "span",
+          { className: "hm-toolChevron", "aria-hidden": "true" },
+          h(Icon, { name: open ? "chevronDown" : "chevronRight", size: 13 })
+        ) : null
+      )
+    ),
+    open && expandable ? h(
       "div",
-      { className: "hm-counts" },
-      h(ui.StateDot, { state: dotState(status?.sidecar?.state) }),
-      h("span", null, stateLabel(t, status?.sidecar?.state))
-    ) : null,
-    sessionId === "" ? h("div", { className: "hm-empty" }, t("session.noSession")) : renderSection(t("session.title"), sessionList, "session.empty"),
-    renderSection(t("session.projectTitle"), projectList, "session.emptyProject")
+      { className: "hm-toolBody" },
+      model.isError && model.rawText !== "" ? h("p", { className: "hm-error" }, model.rawText) : model.items.length > 0 ? h(
+        React4.Fragment,
+        null,
+        h(
+          "ul",
+          { className: "hm-toolItems" },
+          model.items.slice(0, 8).map((item, idx) => {
+            const tier = tierName(t, item?.tier);
+            const content = String(item?.content ?? item?.preview ?? "").trim();
+            return h(
+              "li",
+              { key: `${item?.id ?? idx}-${idx}`, className: "hm-toolItem" },
+              h(
+                "div",
+                { className: "hm-toolItemMeta" },
+                tier !== "" ? h(ui.Tag, { tone: "neutral" }, tier) : null,
+                typeof item?.score === "number" ? h("span", { className: "hm-mono" }, item.score.toFixed(2)) : null
+              ),
+              h("p", { className: "hm-toolItemText" }, content)
+            );
+          })
+        ),
+        model.items.length > 8 ? h("span", { className: "hm-meta" }, t("tool.moreItems", { n: model.items.length - 8 })) : null
+      ) : model.textBody !== "" ? h("p", { className: "hm-toolItemText" }, model.textBody) : null
+    ) : null
   );
 }
 
@@ -4875,30 +7664,28 @@ var NAV_CSS = [
   // the whole box and pinning the glyph box removes that ambiguity.
   ".hm-navLabel{display:inline-flex;align-items:center;gap:8px;min-width:0;vertical-align:middle;line-height:1.2}",
   ".hm-navLabel .hm-navText{display:inline-block;line-height:inherit}",
-  ".hm-navGlyph{flex:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;color:currentColor}",
-  ".hm-navGlyph svg{display:block;width:16px;height:16px}",
-  // Kept as a fast path only; the runtime hider below does not depend on the
-  // shell's markup shape.
-  "button:has(.hm-navLabel) > svg:first-child{display:none}"
+  ".hm-navGlyph{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;color:currentColor}",
+  ".hm-navGlyph svg{display:block;width:18px;height:18px}",
+  // Kept as a fast path only; the wrapper-aware :has() rule below hides the
+  // shell's icon slot synchronously on frame 0 even when the gear svg is nested
+  // inside a wrapper element, eliminating the post-paint jump.
+  "button:has(.hm-navLabel) > svg:first-child{display:none}",
+  ':is(button,a,[role="menuitem"],li):has(.hm-navLabel)>:is(svg,:has(svg)):not(:has(.hm-navGlyph)){display:none!important}'
 ].join("");
 var NAV_HIDDEN_ATTR = "data-hm-nav-hidden";
 function navLabelNode(t) {
-  return React4.createElement(
+  return React5.createElement(
     "span",
     { className: "hm-navLabel" },
     // The wrapper, not the svg, carries the ownership class: an Icon component
     // may render its own <svg> without forwarding `className`, and the hider
     // then mistook our glyph for the shell's and hid it.
-    React4.createElement(
+    React5.createElement(
       "span",
       { className: "hm-navGlyph" },
-      React4.createElement(Icon, {
-        name: "brain",
-        size: 16,
-        strokeWidth: 1.5
-      })
+      React5.createElement(PluginMark, { size: 18 })
     ),
-    React4.createElement("span", { className: "hm-navText" }, t("nav.label"))
+    React5.createElement("span", { className: "hm-navText" }, t("nav.label"))
   );
 }
 function installNavGlyph() {
@@ -4919,15 +7706,15 @@ function installNavGlyph() {
   }
   hideShellIcons();
   let observer = null;
-  let scheduled = null;
+  let pendingMicrotask = false;
   if (typeof MutationObserver === "function" && document.body !== void 0 && document.body !== null) {
     observer = new MutationObserver(() => {
-      if (scheduled !== null) return;
-      scheduled = setTimeout(() => {
-        scheduled = null;
+      if (pendingMicrotask) return;
+      pendingMicrotask = true;
+      queueMicrotask(() => {
+        pendingMicrotask = false;
         hideShellIcons();
-      }, 120);
-      scheduled.unref?.();
+      });
     });
     try {
       observer.observe(document.body, { childList: true, subtree: true });
@@ -4936,8 +7723,7 @@ function installNavGlyph() {
     }
   }
   return () => {
-    if (scheduled !== null) clearTimeout(scheduled);
-    scheduled = null;
+    pendingMicrotask = false;
     try {
       observer?.disconnect();
     } catch {
@@ -4961,19 +7747,40 @@ function translatorOf(props) {
 function HyMemorySection(props) {
   useLocaleSubscription(props);
   const t = translatorOf(props);
-  return React4.createElement(
+  return React5.createElement(
     PanelErrorBoundary,
     { t },
-    React4.createElement(SettingsSection, { ...props, t })
+    React5.createElement(SettingsSection, { ...props, t })
   );
 }
 function HyMemorySessionPane(props) {
   useLocaleSubscription(props);
   const t = translatorOf(props);
-  return React4.createElement(
+  return React5.createElement(
     PanelErrorBoundary,
     { t },
-    React4.createElement(SessionMemoryView, { ...props, t })
+    React5.createElement(SessionMemoryView, { ...props, t })
+  );
+}
+function HyMemoryTabTitle(props) {
+  useLocaleSubscription(props);
+  const t = translatorOf(props);
+  const tab = typeof props.useTabInfo === "function" ? props.useTabInfo()?.tab : null;
+  const label = typeof tab?.title === "string" && tab.title !== "" ? tab.title : t("session.tabTitle");
+  return React5.createElement(
+    React5.Fragment,
+    null,
+    React5.createElement(PluginMark, { size: 15, className: "hm-tabTitleIcon" }),
+    label
+  );
+}
+function HyMemoryToolView(props) {
+  useLocaleSubscription(props);
+  const t = translatorOf(props);
+  return React5.createElement(
+    PanelErrorBoundary,
+    { t },
+    React5.createElement(MemoryToolCard, { ...props, t })
   );
 }
 function installSessionPanel(ctx, deps) {
@@ -4987,6 +7794,7 @@ function installSessionPanel(ctx, deps) {
         guide: [{
           id: TAB_ID,
           order: 40,
+          icon: PluginMark,
           title: () => deps.t("session.tabTitle"),
           description: () => deps.t("session.tabDesc")
         }]
@@ -4994,6 +7802,20 @@ function installSessionPanel(ctx, deps) {
     } catch (error) {
       console.error("hy-memory: session tab type could not be registered", error);
     }
+  }
+  try {
+    stops.push(ctx.slots.inject("sidebar.right.pane.tab.title", () => ctx.slots.register({
+      name: "sidebar.right.pane.tab.title",
+      key: TAB_ID,
+      locale: NS,
+      inject: () => ({
+        translate: deps.t,
+        subscribeLocale: deps.subscribeLocale,
+        localeSnapshot: deps.localeSnapshot
+      })
+    }, HyMemoryTabTitle)));
+  } catch (error) {
+    console.error("hy-memory: session tab title could not be registered", error);
   }
   try {
     stops.push(ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({
@@ -5019,6 +7841,28 @@ function installSessionPanel(ctx, deps) {
       }
     }
   };
+}
+function installToolViews(ctx, deps) {
+  return ctx.slots.inject("tool.call.toolview", () => {
+    const stops = [];
+    for (const toolName of MEMORY_TOOL_NAMES) {
+      try {
+        stops.push(ctx.slots.register({
+          name: "tool.call.toolview",
+          key: toolName,
+          locale: NS,
+          inject: () => ({
+            translate: deps.t,
+            subscribeLocale: deps.subscribeLocale,
+            localeSnapshot: deps.localeSnapshot
+          })
+        }, HyMemoryToolView));
+      } catch (error) {
+        console.error(`hy-memory: toolview ${toolName} could not be registered`, error);
+      }
+    }
+    return () => disposeAll(stops);
+  });
 }
 function installDictionaries(ctx) {
   const stops = [];
@@ -5118,6 +7962,7 @@ function apply(ctx) {
     };
   };
   ctx.effect(() => ctx.slots.inject("settings.section", registerSection), "hy-memory: settings section");
+  ctx.effect(() => installToolViews(ctx, { t, subscribeLocale, localeSnapshot }), "hy-memory: trajectory tool views");
   ctx.effect(() => {
     let disposed = false;
     let release = null;

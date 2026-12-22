@@ -222,7 +222,7 @@ export function createMemoryOps(deps) {
    * applies agent/session filters to the chat lane only, so tier attribution
    * cannot be delegated to the query for productivity items.
    */
-  async function scanUnified(client, ctx, { cap, filter, need, options } = {}) {
+  async function scanUnified(client, ctx, { cap, filter, need, scene = 'all', agentIds, options } = {}) {
     const bridgeList = bridgeMethod(client, 'bridgeList')
     const collected = []
     let offset = 0
@@ -232,13 +232,18 @@ export function createMemoryOps(deps) {
       const limit = Math.min(BRIDGE_PAGE, cap - scanned)
       const response = await bridgeList({
         user_ids: [ctx.user],
-        scene: 'all',
+        ...(Array.isArray(agentIds) && agentIds.length > 0 ? { agent_ids: agentIds } : {}),
+        scene,
         limit,
         offset,
         order: 'desc',
       }, options)
-      total = Number(response?.total) || total
-      const items = Array.isArray(response?.memories) ? response.memories : []
+      total = Number(response?.total ?? response?.vdb?.total) || total
+      const items = Array.isArray(response?.memories)
+        ? response.memories
+        : Array.isArray(response?.vdb?.memories)
+          ? response.vdb.memories
+          : []
       for (const item of items) {
         if (!filter || filter(item)) collected.push(item)
       }
@@ -343,20 +348,50 @@ export function createMemoryOps(deps) {
     return groups
   }
 
+  function summarizeTags(items, max = 16) {
+    const counts = new Map()
+    for (const item of items) {
+      const seenInItem = new Set()
+      for (const rawTag of Array.isArray(item?.tags) ? item.tags : []) {
+        const tag = String(rawTag ?? '').trim()
+        if (!tag) continue
+        const key = tag.toLowerCase()
+        if (seenInItem.has(key)) continue
+        seenInItem.add(key)
+        const existing = counts.get(key)
+        if (existing) existing.count += 1
+        else counts.set(key, { tag, count: 1 })
+      }
+    }
+    return [...counts.values()]
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+      .slice(0, max)
+  }
+
   async function list(
     scope = {}) {
     assertEnabled()
     const ctx = context(scope)
-    let tier = isTier(scope.tier) ? scope.tier : inferTier(content)
+    let tier = isTier(scope.tier) ? scope.tier : 'personal'
     if (!isTier(tier)) throw new MemoryRequestError(`unknown tier ${JSON.stringify(tier)}`, 'unknown_tier')
     // Without a project there is nowhere for a project memory to live.
     if (tier === 'project' && !ctx.projectKey) tier = 'personal'
     const limit = clampInteger(scope.limit, 20, 1, 200)
     const offset = clampInteger(scope.offset, 0, 0, 100_000)
+    const tagFilter = typeof scope.tag === 'string' ? scope.tag.trim().toLowerCase() : ''
+    const matchesTag = (item) => !tagFilter || (Array.isArray(item?.tags) && item.tags.some((t) => String(t).trim().toLowerCase() === tagFilter))
     if (typeof scope.query === 'string' && scope.query.trim()) {
-      const groups = await search({ ...scope, tiers: [tier], limit: limit + offset })
-      const items = groups[tier] ?? []
-      return { items: items.slice(offset, offset + limit), total: items.length, offset, limit }
+      const groups = await search({ ...scope, tiers: [tier], limit: tagFilter ? Math.max(limit + offset, 100) : limit + offset })
+      const all = groups[tier] ?? []
+      const tags = tier === 'personal' ? summarizeTags(all) : undefined
+      const filtered = tagFilter ? all.filter(matchesTag) : all
+      return {
+        items: filtered.slice(offset, offset + limit),
+        total: filtered.length,
+        ...(tier === 'personal' ? { allTotal: all.length, tags } : {}),
+        offset,
+        limit,
+      }
     }
     // An empty sessionId means "every session of this project", which is what
     // the panel's session list asks for. Only a missing project key makes the
@@ -364,12 +399,31 @@ export function createMemoryOps(deps) {
     if (tier !== 'personal' && !ctx.projectKey) {
       return { items: [], total: 0, offset, limit }
     }
+    const wantAll = tier === 'personal' || tagFilter !== '' || scope.includeTags === true
     const { items } = await scanUnified(await acquire({ waitMs: listWaitMs(scope) }), ctx, {
       cap: LIST_SCAN_CAP,
-      need: offset + limit,
+      need: wantAll ? undefined : offset + limit,
+      // Personal memories live exclusively in the chat vector store under
+      // `agent_id = personal`; querying `scene='all'` gets crowded out when a
+      // workspace accumulates thousands of coding/working memories.
+      scene: tier === 'personal' ? 'chat' : 'all',
+      agentIds: tier === 'personal' ? [PERSONAL_AGENT] : undefined,
       options: optionsOf(scope),
       filter: (item) => matchesTier(item, tier, ctx),
     })
+    if (wantAll) {
+      const normalized = items.map((raw) => normalizeOne(raw, tier, ctx)).filter(Boolean)
+      const tags = summarizeTags(normalized)
+      const filtered = tagFilter ? normalized.filter(matchesTag) : normalized
+      return {
+        items: filtered.slice(offset, offset + limit),
+        total: filtered.length,
+        allTotal: normalized.length,
+        tags,
+        offset,
+        limit,
+      }
+    }
     const page = items
       .slice(offset, offset + limit)
       .map((raw) => normalizeOne(raw, tier, ctx))

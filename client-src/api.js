@@ -147,6 +147,7 @@ export const api = {
   loadStatus,
   readStatus,
   list: (params) => request('list', params),
+  add: (payload) => request('add', payload),
   update: (payload) => request('update', payload),
   delete: (payload) => request('delete', payload),
   // Forget: delete the memory AND record its text so promotion cannot bring it back.
@@ -167,7 +168,8 @@ export const api = {
   // Which memories appear in the recall log at all, and the text injected at one
   // recall timestamp (used by the activity feed).
   explained: () => request('explained'),
-  injected: (at) => request('injected', { at }),
+  injected: (arg) => request('injected', typeof arg === 'object' && arg !== null ? arg : { at: arg }),
+  narratives: () => request('narratives', {}),
   // Duplicate cleanup: scan groups, then merge one group per call.
   duplicates: (tier) => request('duplicates', typeof tier === 'string' && tier !== '' ? { tier } : {}),
   merge: (payload) => request('merge', payload),
@@ -177,7 +179,12 @@ export const api = {
   getSettings: () => request('settings/get'),
   loadSettings,
   readSettings,
-  setSettings: (patch) => request('settings/set', { patch }),
+  setSettings: (patch) => request('settings/set', { patch }).then((data) => {
+    if (data?.settings && typeof data.settings === 'object') {
+      settingsPromise = Promise.resolve(data.settings)
+    }
+    return data
+  }),
   // Workspace and session pickers: `projects` lists the projects the plugin
   // already knows, `sessions` the sessions that hold session-tier memories in
   // one project. Both are read-only views (docs/CONTRACT.md panel routes).

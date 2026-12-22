@@ -30,6 +30,8 @@ export function recallStatsPath() {
 export function appendRecall(record) {
   const entry = {
     at: Number(record?.at) || Date.now(),
+    sessionId: typeof record?.sessionId === 'string' ? record.sessionId : '',
+    projectKey: typeof record?.projectKey === 'string' ? record.projectKey : '',
     query: String(record?.query ?? '').slice(0, 200),
     text: String(record?.text ?? '').slice(0, 4000),
     source: String(record?.source ?? 'semantic'),

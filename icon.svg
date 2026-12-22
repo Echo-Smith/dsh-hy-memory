@@ -1,16 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
-  <!--
-    No background plate: the shell already draws the rounded tile behind a plugin
-    icon, so a filled rect here showed as a dark square in light mode (and made
-    the icon flash while the image decoded over the shell's placeholder).
-    `currentColor` lets the shell theme the strokes.
-  -->
-  <g stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="22" cy="24" r="4.2" stroke-width="2.4" />
-    <circle cx="42" cy="20" r="3.4" stroke-width="2.4" />
-    <circle cx="32" cy="38" r="4.6" stroke-width="2.4" />
-    <circle cx="18" cy="44" r="3" stroke-width="2.4" />
-    <circle cx="46" cy="42" r="3.2" stroke-width="2.4" />
-    <path d="M22 24 42 20M22 24 32 38M42 20 32 38M32 38 18 44M32 38 46 42" stroke-width="1.8" opacity="0.75" />
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="hy-memory-edge" x1="8" y1="8" x2="29" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7AC2FF" />
+      <stop offset="55%" stop-color="#658EFF" />
+      <stop offset="100%" stop-color="#9A7BFF" />
+    </linearGradient>
+    <linearGradient id="hy-memory-core" x1="14" y1="18" x2="22" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7AC2FF" />
+      <stop offset="100%" stop-color="#4A65E8" />
+    </linearGradient>
+    <linearGradient id="hy-memory-node" x1="8" y1="8" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#87C8FF" />
+      <stop offset="100%" stop-color="#5B6EF5" />
+    </linearGradient>
+  </defs>
+  <!-- Constellation links -->
+  <path d="M12.2 13.5 23.8 11.2M12.2 13.5 18 21.8M23.8 11.2 18 21.8M18 21.8 9.8 25.3M18 21.8 26.2 24.2"
+        stroke="url(#hy-memory-edge)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.82" />
+  <!-- Memory nodes (same 5-node geometry as PluginMark, tuned for both dark & light DSH tiles) -->
+  <circle cx="12.2" cy="13.5" r="3.1" fill="#658EFF" />
+  <circle cx="23.8" cy="11.2" r="2.6" fill="#7AC2FF" />
+  <circle cx="9.8" cy="25.3" r="2.3" fill="#A797FC" />
+  <circle cx="26.2" cy="24.2" r="2.5" fill="#7B8CFF" />
+  <circle cx="18" cy="21.8" r="3.8" fill="url(#hy-memory-core)" />
+  <circle cx="18" cy="21.8" r="1.4" fill="#E8F3FF" opacity="0.9" />
 </svg>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -52,7 +52,10 @@ function fakeContext() {
     tools: {
       register(definition) {
         registeredTools.push(definition)
-        return () => {}
+        return () => {
+          const idx = registeredTools.indexOf(definition)
+          if (idx >= 0) registeredTools.splice(idx, 1)
+        }
       },
     },
   }
@@ -154,6 +157,46 @@ test('listeners degrade quietly with no running sidecar', async () => {
     const captured = { kind: 'proceed', messages: [] }
     const decision = await preStep({ agent: { session }, messages: [], turn: 1, step: 1 }, async () => captured)
     assert.equal(decision, captured)
+  } finally {
+    harness.dispose()
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+})
+
+test('apply runs in MemHub bridge mode when paired: zero local tools, toggles dynamically on mode change', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'hy-memory-bridge-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  await mkdir(join(home, 'memhub'), { recursive: true })
+  await writeFile(join(home, 'memhub', 'host.credential'), `omhg_v1_${'b'.repeat(43)}\n`, { mode: 0o600 })
+  const harness = fakeContext()
+  try {
+    apply(harness.ctx, { enabled: true })
+    const routesReady = await waitFor(() => harness.panels.length === PANEL_ROUTE_PATHS.length)
+    assert.ok(routesReady, 'panel routes still register in bridge mode')
+    // A2 invariant: bridge mode exposes zero local memory_* tools.
+    assert.equal(harness.registeredTools.length, 0, 'no memory_* tools are registered in bridge mode')
+
+    const statusRoute = harness.panels.find((route) => route.path.endsWith('/status'))
+    const statusBody = await (await statusRoute.fetch(new Request('http://127.0.0.1/api/hy-memory/status', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    }))).json()
+    assert.equal(statusBody.data.backend.active, 'memhub')
+    assert.equal(statusBody.data.backend.configured, 'auto')
+
+    // Switching to standalone local mode dynamically registers all 7 tools.
+    const setRoute = harness.panels.find((route) => route.path.endsWith('/settings/set'))
+    await setRoute.fetch(new Request('http://127.0.0.1/api/hy-memory/settings/set', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ patch: { backend: { mode: 'local' } } }),
+    }))
+    assert.equal(harness.registeredTools.length, 7, 'switching to local registers all 7 tools')
+
+    // Switching back to memhub unregisters them cleanly.
+    await setRoute.fetch(new Request('http://127.0.0.1/api/hy-memory/settings/set', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ patch: { backend: { mode: 'memhub' } } }),
+    }))
+    assert.equal(harness.registeredTools.length, 0, 'switching back to memhub unregisters local tools')
   } finally {
     harness.dispose()
     if (previous === undefined) delete process.env.DSH_HOME

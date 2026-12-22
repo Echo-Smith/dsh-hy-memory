@@ -23,6 +23,15 @@ import vm from 'node:vm'
 const clientPath = fileURLToPath(new URL('../client.js', import.meta.url))
 const source = await readFile(clientPath, 'utf8')
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+const zhDiskCatalog = JSON.parse(await readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'))
+const enDiskCatalog = JSON.parse(await readFile(new URL('../locale/en.json', import.meta.url), 'utf8'))
+assert.equal(zhDiskCatalog.meta?.detail, 'docs/DETAIL.zh.md', 'locale/zh.json declares meta.detail')
+assert.equal(enDiskCatalog.meta?.detail, 'docs/DETAIL.en.md', 'locale/en.json declares meta.detail')
+for (const rel of ['docs/DETAIL.zh.md', 'docs/DETAIL.en.md', 'docs/preview.zh.svg', 'docs/preview.en.svg']) {
+  const text = await readFile(new URL(`../${rel}`, import.meta.url), 'utf8')
+  assert.ok(text.length > 0, `${rel} exists and is non-empty`)
+  assert.ok(manifest.files.includes(rel), `package.json files includes ${rel}`)
+}
 
 const STATUS = Object.freeze({
   enabled: true,
@@ -45,8 +54,32 @@ const STATUS = Object.freeze({
   dataDirSize: 4096,
   // Folded into status by the host; the card must render this verbatim.
   memhub: { detected: true, path: '/Users/test/.one-memory', sizeBytes: 20480 },
-  package: { name: 'dsh-hy-memory', version: '0.1.0', repoUrl: 'https://github.com/example/dsh-hy-memory.git' },
+  package: {
+    name: 'dsh-hy-memory',
+    version: '0.1.0',
+    repoUrl: 'https://github.com/example/dsh-hy-memory.git',
+    homepage: 'https://github.com/example/dsh-hy-memory#readme',
+    issuesUrl: 'https://github.com/example/dsh-hy-memory/issues',
+    changelog: [
+      {
+        version: '0.1.0',
+        date: '2026-12-22',
+        summary: '初始版本摘要',
+        sections: [{ title: '新增', items: [{ lead: '三层记忆', body: '个人、项目、会话三层自动召回与沉淀。' }] }],
+      },
+    ],
+  },
   context: { memoryTokens: 120, memoryItems: 2, lastAt: 1, totalTokens: 3400, totalItems: 9 },
+  usageDays: {
+    days: [
+      { day: '2026-12-21', turns: 4, items: 9, tokens: 1200 },
+      { day: '2026-12-22', turns: 2, items: 5, tokens: 450 },
+    ],
+    writes: [
+      { day: '2026-12-21', writes: 3, total: 9800 },
+      { day: '2026-12-22', writes: 1, total: 2100 },
+    ],
+  },
 })
 
 const PAGE_TOTAL = 45
@@ -579,7 +612,7 @@ function createFetch(fetchCalls, options = {}) {
   const explained = Array.isArray(options.explained) ? options.explained : ['m1']
   const injectedMode = options.injected ?? 'found'
   // The host persists `enabled`; status reads it back, so the fake keeps it too.
-  const settings = { enabled: true, permissions: { disabledCaptureProjects: [] } }
+  const settings = { enabled: true, ui: { pageSizes: { personal: 20, project: 20, session: 20 } }, permissions: { disabledCaptureProjects: [] } }
   let activityPolls = 0
   return async (url, callOptions = {}) => {
     const target = String(url)
@@ -607,7 +640,7 @@ function createFetch(fetchCalls, options = {}) {
         data: {
           settings: {
             enabled: settings.enabled,
-            ui: { sessionPanel },
+            ui: { sessionPanel, pageSizes: { ...settings.ui.pageSizes } },
             permissions: { disabledCaptureProjects: settings.permissions.disabledCaptureProjects.slice() },
           },
         },
@@ -617,6 +650,10 @@ function createFetch(fetchCalls, options = {}) {
       const body = JSON.parse(callOptions.body ?? '{}')
       const patch = body.patch ?? {}
       if (typeof patch.enabled === 'boolean') settings.enabled = patch.enabled
+      const pageSizes = patch.ui?.pageSizes
+      if (pageSizes && typeof pageSizes === 'object') {
+        settings.ui.pageSizes = { ...settings.ui.pageSizes, ...pageSizes }
+      }
       const disabled = patch.permissions?.disabledCaptureProjects
       if (Array.isArray(disabled)) settings.permissions.disabledCaptureProjects = disabled.slice()
       return jsonResponse({
@@ -624,7 +661,7 @@ function createFetch(fetchCalls, options = {}) {
         data: {
           settings: {
             enabled: settings.enabled,
-            ui: { sessionPanel },
+            ui: { sessionPanel, pageSizes: { ...settings.ui.pageSizes } },
             permissions: { disabledCaptureProjects: settings.permissions.disabledCaptureProjects.slice() },
           },
         },
@@ -657,6 +694,7 @@ function createFetch(fetchCalls, options = {}) {
             latest: '0.2.0',
             behind: true,
             url: 'https://github.com/example/dsh-hy-memory/releases/tag/v0.2.0',
+            notes: '### 新增\n- 全新个人记忆卡片与关于页面',
             checkedAt: 1,
           },
         })
@@ -679,7 +717,17 @@ function createFetch(fetchCalls, options = {}) {
       const offset = typeof body.offset === 'number' ? body.offset : 0
       // Unfiltered lists report a multi-page total; a session-scoped read is exact.
       if (body.tier === 'personal' && !body.query) {
-        return jsonResponse({ ok: true, data: { items: [PERSONAL_ITEM], total: PAGE_TOTAL, offset, limit } })
+        return jsonResponse({
+          ok: true,
+          data: {
+            items: [PERSONAL_ITEM],
+            total: PAGE_TOTAL,
+            allTotal: PAGE_TOTAL,
+            tags: [{ tag: 'release', count: 3 }],
+            offset,
+            limit,
+          },
+        })
       }
       if (body.tier === 'project') {
         return jsonResponse({ ok: true, data: { items: [PROJECT_ITEM], total: PAGE_TOTAL, offset, limit } })
@@ -709,6 +757,7 @@ function createFetch(fetchCalls, options = {}) {
         },
       })
     }
+    if (verb === 'add') return jsonResponse({ ok: true, data: { added: true, tier: 'personal', id: 'm-new' } })
     if (verb === 'update') return jsonResponse({ ok: true, data: { item: { id: 'm1', content: 'edited' } } })
     if (verb === 'delete') return jsonResponse({ ok: true, data: { deleted: true } })
     if (verb === 'forget') return jsonResponse({ ok: true, data: { deleted: true, forgotten: true } })
@@ -736,6 +785,19 @@ function createFetch(fetchCalls, options = {}) {
       return jsonResponse({ ok: true, data: { purged: 6, archived: 6, archive: '/tmp/purge-1.jsonl' } })
     }
     if (verb === 'explained') return jsonResponse({ ok: true, data: { ids: explained } })
+    if (verb === 'narratives') {
+      return jsonResponse({
+        ok: true,
+        data: {
+          items: [{
+            id: 'nar-1',
+            sessionId: 'sess-a1b2c3d4',
+            at: Date.now() - 120_000,
+            text: '本会话完成了侧边栏结构升级与冒烟验证。',
+          }],
+        },
+      })
+    }
     if (verb === 'injected') {
       const body = JSON.parse(callOptions.body ?? '{}')
       if (injectedMode === 'error') {
@@ -746,10 +808,17 @@ function createFetch(fetchCalls, options = {}) {
         ok: true,
         data: {
           found: true,
-          at: body.at,
+          at: body.at ?? ACTIVITY_AT,
+          sessionId: body.sessionId ?? 'sess-a1b2c3d4',
           query: 'how do I rebuild the panel',
           source: 'both',
+          tokens: 180,
           text: INJECTED_TEXT,
+          items: [
+            { id: 'm1', tier: 'personal', score: 0.88, rank: 1, preview: 'remember the release checklist' },
+            { id: 'p1', tier: 'project', score: 0.79, rank: 2, preview: 'project decision: keep the warm cache' },
+          ],
+          usage: { at: body.at ?? ACTIVITY_AT, signal: 'likely_used', items: [{ id: 'm1', signal: 'likely_used' }] },
         },
       })
     }
@@ -876,6 +945,7 @@ function createHarness({
 }) {
   const slotRegistrations = []
   const tabRegistrations = []
+  const openedTabs = []
   const localeRegistrations = []
   const effectLabels = []
   const fetchCalls = []
@@ -965,6 +1035,10 @@ function createHarness({
       set.add(listener)
       return () => { set.delete(listener) }
     },
+    sidebarRight: {
+      openTabIn(sessionId, kind) { openedTabs.push({ sessionId, kind }) },
+      openTab(kind) { openedTabs.push({ sessionId: '', kind }) },
+    },
     sidebarRightTabs: {
       register(definition) {
         tabRegistrations.push(definition)
@@ -1017,6 +1091,7 @@ function createHarness({
     scheduler,
     slotRegistrations,
     tabRegistrations,
+    openedTabs,
     localeRegistrations,
     localeConflict,
     slotConflict,
@@ -1085,16 +1160,25 @@ function assertCommon(harness, label, { expectSessionPanel = true } = {}) {
   assert.ok(settingsSections[0].options.order >= 21, `${label}: section sits after general sections`)
 
   const paneSlots = slotRegistrations.filter((entry) => entry.options.name === 'sidebar.right.pane.tab')
+  const titleSlots = slotRegistrations.filter((entry) => entry.options.name === 'sidebar.right.pane.tab.title')
   if (expectSessionPanel) {
     assert.ok(paneSlots.length >= 1, `${label}: sessionpanel slot registration present`)
     assert.ok(paneSlots.some((entry) => entry.options.key === 'hy-memory'), `${label}: session pane keyed by hy-memory`)
+    assert.ok(titleSlots.some((entry) => entry.options.key === 'hy-memory'), `${label}: session tab title icon keyed by hy-memory`)
     assert.ok(tabRegistrations.length >= 1, `${label}: sidebarRightTabs registration present`)
     assert.ok(tabRegistrations.some((definition) => definition.id === 'hy-memory'), `${label}: tab type id hy-memory`)
     assert.ok(tabRegistrations.every((definition) => definition.kind === 'hy-memory'), `${label}: tab kind hy-memory`)
+    assert.equal(tabRegistrations[0].guide?.[0]?.icon?.name, 'PluginMark', `${label}: sidebar guide entry uses PluginMark`)
   } else {
     assert.equal(paneSlots.length, 0, `${label}: no session pane seat is contributed`)
+    assert.equal(titleSlots.length, 0, `${label}: no session tab title seat is contributed`)
     assert.equal(tabRegistrations.length, 0, `${label}: no tab type is contributed`)
   }
+
+  const toolViews = slotRegistrations.filter((entry) => entry.options.name === 'tool.call.toolview')
+  assert.equal(toolViews.length, 7, `${label}: all 7 memory tools register custom trajectory views`)
+  const headerBadges = slotRegistrations.filter((entry) => entry.options.name === 'conversation.session.header.utilities')
+  assert.equal(headerBadges.length, 0, `${label}: no persistent header utility button clutters the session top bar`)
 
   assert.equal(
     slotRegistrations.some((entry) => entry.options.name === 'sidebar.panellist'),
@@ -1222,24 +1306,29 @@ async function activate(harness, node, label) {
 /** Open a card's action menu unless a re-render left it open already. */
 async function ensureRowMenu(harness, t) {
   if (findButton(harness, t('row.copy')) === undefined) {
-    const main = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-fileMain')
-  assert.ok(main !== undefined, 'the row content area is its own control')
-  assert.equal(main.props['aria-expanded'], 'false', 'the row starts collapsed')
-  await activate(harness, main, 'the row content area')
-  const expanded = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-fileMain')
-  assert.equal(expanded.props['aria-expanded'], 'true', 'clicking the content expands it')
-  assert.ok(hostsOf(harness).some((node) => String(node.props?.className ?? '').includes('hm-fileBody')),
-    'the expanded row renders the full memory body')
-  await activate(harness, expanded, 'the expanded row content area')
-  assert.equal(
-    hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-fileMain').props['aria-expanded'],
-    'false',
-    'clicking again collapses it',
-  )
-  assert.equal(hostsOf(harness).some((node) => String(node.props?.className ?? '').includes('hm-fileBody')), false,
-    'the body leaves the tree when collapsed')
+    const main = hostsOf(harness).find((node) => {
+      const cls = String(node.props?.className ?? '')
+      return cls === 'hm-pCardMain' || cls === 'hm-fileMain'
+    })
+    assert.ok(main !== undefined, 'the row content area is its own control')
+    assert.equal(main.props['aria-expanded'], 'false', 'the row starts collapsed')
+    await activate(harness, main, 'the row content area')
+    const expanded = hostsOf(harness).find((node) => {
+      const cls = String(node.props?.className ?? '')
+      return cls === 'hm-pCardMain' || cls === 'hm-fileMain'
+    })
+    assert.equal(expanded.props['aria-expanded'], 'true', 'clicking the content expands it')
+    await activate(harness, expanded, 'the expanded row content area')
+    assert.equal(
+      hostsOf(harness).find((node) => {
+        const cls = String(node.props?.className ?? '')
+        return cls === 'hm-pCardMain' || cls === 'hm-fileMain'
+      }).props['aria-expanded'],
+      'false',
+      'clicking again collapses it',
+    )
 
-  await activate(harness, findByLabel(harness, t('row.actions')), 'the row action button')
+    await activate(harness, findByLabel(harness, t('row.actions')), 'the row action button')
   }
 }
 
@@ -1266,8 +1355,8 @@ function assertPost(harness, url, expectedBody) {
 
 async function exerciseMemhubCard(harness) {
   const t = await mountSection(harness, 'zh')
-  // MemHub is engine configuration, so it lives on the third tab now.
-  await click(harness, t('tabs.engine'))
+  // MemHub lives on the dedicated Data & sync tab.
+  await click(harness, t('tabs.data'))
   const text = harness.mini.text()
   assert.ok(text.includes(t('memhub.title')), 'MemHub card title renders')
   assert.ok(text.includes(t('memhub.detected')), 'MemHub detection state renders')
@@ -1322,7 +1411,7 @@ async function exerciseMemhubCard(harness) {
 
 async function exerciseMemhubErrors(harness) {
   const t = await mountSection(harness, 'zh')
-  await click(harness, t('tabs.engine'))
+  await click(harness, t('tabs.data'))
   await click(harness, t('memhub.export'))
   assert.ok(harness.mini.text().includes(t('memhub.error.memhub_locked')), 'memhub_locked renders its human message')
   assert.ok(!harness.mini.text().includes('store is locked by the MemHub runtime'), 'the raw host message is not shown')
@@ -1342,27 +1431,21 @@ async function exerciseMemhubErrors(harness) {
 async function exercisePollIsolation(harness) {
   const t = await mountSection(harness, 'zh')
   assert.ok(harness.mini.text().includes(PERSONAL_ITEM.content), 'the personal list renders before polling')
+  assert.equal(harness.mini.renderCounts.get('ActivityPanel') ?? 0, 0,
+    'ActivityPanel no longer crowds the personal memory list tab')
 
-  const sectionRenders = harness.mini.renderCounts.get('SettingsSection')
-  const activityRenders = harness.mini.renderCounts.get('ActivityPanel')
-  assert.ok(sectionRenders >= 1 && activityRenders >= 1, 'both the section and the activity subtree rendered')
-
-  const main = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-fileMain')
+  const main = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-pCardMain')
   assert.ok(main !== undefined, 'the row content area is its own control')
   assert.equal(main.props['aria-expanded'], 'false', 'the row starts collapsed')
   await activate(harness, main, 'the row content area')
-  const expanded = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-fileMain')
+  const expanded = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-pCardMain')
   assert.equal(expanded.props['aria-expanded'], 'true', 'clicking the content expands it')
-  assert.ok(hostsOf(harness).some((node) => String(node.props?.className ?? '').includes('hm-fileBody')),
-    'the expanded row renders the full memory body')
   await activate(harness, expanded, 'the expanded row content area')
   assert.equal(
-    hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-fileMain').props['aria-expanded'],
+    hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-pCardMain').props['aria-expanded'],
     'false',
     'clicking again collapses it',
   )
-  assert.equal(hostsOf(harness).some((node) => String(node.props?.className ?? '').includes('hm-fileBody')), false,
-    'the body leaves the tree when collapsed')
 
   await activate(harness, findByLabel(harness, t('row.actions')), 'the row action button')
   await click(harness, t('row.edit'))
@@ -1371,6 +1454,41 @@ async function exercisePollIsolation(harness) {
   editor.props.onChange({ target: { value: 'draft kept across poll' } })
   await settle()
   assert.equal(findTextarea(harness).props.value, 'draft kept across poll', 'the draft is held in section state')
+
+  // Guard IME composing: Escape while composing must not close the inline editor.
+  findTextarea(harness).props.onKeyDown({ key: 'Escape', isComposing: true, preventDefault() {} })
+  await settle()
+  assert.ok(findTextarea(harness) !== undefined, 'IME composing Escape does not close inline editor')
+
+  // Real Escape closes the inline editor cleanly.
+  findTextarea(harness).props.onKeyDown({ key: 'Escape', isComposing: false, preventDefault() {} })
+  await settle()
+  assert.equal(findTextarea(harness), undefined, 'Escape closes inline editor')
+
+  const searchInput = findInput(harness, (props) => props.type === 'search')
+  assert.ok(searchInput !== undefined, 'the search box renders')
+  assert.equal(searchInput.props.placeholder, t('search.placeholderPersonal'),
+    'personal search uses personal-specific placeholder without stale file wording')
+  searchInput.props.onChange({ target: { value: 'needle' } })
+  await settle()
+  assert.equal(findInput(harness, (props) => props.type === 'search').props.value, 'needle', 'the search text is held in section state')
+
+  // Guard the isolation assertion against a vacuous counter: an explicit refresh
+  // must still be observed as a SettingsSection re-render.
+  const beforeRefresh = harness.mini.renderCounts.get('SettingsSection')
+  await activate(harness, findByLabel(harness, t('files.refresh')), 'the circular files refresh button')
+  assert.ok(harness.mini.renderCounts.get('SettingsSection') > beforeRefresh,
+    'the render counter still observes a deliberate section re-render')
+
+  // Drain the search debounce (300 ms) and refreshDone badge (1800 ms) before
+  // switching to Engine to isolate the 3 s ActivityPanel poll tick.
+  await harness.scheduler.advance(2000)
+
+  // ActivityPanel lives on the Engine tab and keeps full poll isolation.
+  await click(harness, t('tabs.engine'))
+  const sectionRenders = harness.mini.renderCounts.get('SettingsSection')
+  const activityRenders = harness.mini.renderCounts.get('ActivityPanel')
+  assert.ok(sectionRenders >= 1 && activityRenders >= 1, 'both the section and the activity subtree rendered on Engine')
 
   const sectionBefore = harness.mini.renderCounts.get('SettingsSection')
   const activityBefore = harness.mini.renderCounts.get('ActivityPanel')
@@ -1382,33 +1500,12 @@ async function exercisePollIsolation(harness) {
 
   assert.equal(tick.sectionDelta, 0, 'a 3 s activity tick does not re-render the settings section')
   assert.ok(tick.activityDelta > 0, 'a 3 s activity tick re-renders the activity subtree')
-  assert.equal(findTextarea(harness).props.value, 'draft kept across poll',
-    'an in-progress edit survives a poll tick')
-  assert.ok(hostsOf(harness).filter((node) => node.type === 'li').length >= 1,
-    'the tier list row survives a poll tick')
-
-  const searchInput = findInput(harness, (props) => props.type === 'search')
-  assert.ok(searchInput !== undefined, 'the search box renders')
-  searchInput.props.onChange({ target: { value: 'needle' } })
-  await settle()
-  assert.equal(findInput(harness, (props) => props.type === 'search').props.value, 'needle', 'the search text is held in section state')
-
-  await harness.scheduler.advance(3000)
-  assert.equal(findInput(harness, (props) => props.type === 'search').props.value, 'needle',
-    'search text survives a poll tick')
-
-  // Guard the isolation assertion against a vacuous counter: an explicit refresh
-  // must still be observed as a SettingsSection re-render.
-  const beforeRefresh = harness.mini.renderCounts.get('SettingsSection')
-  await activate(harness, findByLabel(harness, t('files.refresh')), 'the circular files refresh button')
-  assert.ok(harness.mini.renderCounts.get('SettingsSection') > beforeRefresh,
-    'the render counter still observes a deliberate section re-render')
   return { ...tick, sectionTotal: harness.mini.renderCounts.get('SettingsSection') }
 }
 
 async function exerciseEnglishCard(harness) {
   const t = await mountSection(harness, 'en')
-  await click(harness, t('tabs.engine'))
+  await click(harness, t('tabs.data'))
   const text = harness.mini.text()
   assert.ok(text.includes(t('memhub.title')), 'the MemHub card renders in English')
   assert.ok(text.includes(t('memhub.detected')), 'the detection state renders in English')
@@ -1428,13 +1525,18 @@ function exerciseNavLabel(harness) {
   assert.equal(glyph.props?.className, 'hm-navGlyph', 'the nav glyph wrapper owns the slot')
   const glyphChildren = glyph.props?.children
   const icon = Array.isArray(glyphChildren) ? glyphChildren[0] : glyphChildren
-  assert.equal(icon?.props?.name, 'brain', 'the nav row asks for the brain icon')
+  assert.equal(icon?.props?.size, 18, 'the nav row sizes the plugin constellation icon to 18px')
+  assert.equal(icon?.type?.name, 'PluginMark', 'the nav row uses the same constellation mark as icon.svg')
   assert.deepEqual(text.props?.children, ['记忆'], 'the nav row keeps the section name after the glyph')
 
   const styles = harness.document.head.children.filter((child) => child.id === 'hy-memory-nav-glyph')
   assert.equal(styles.length, 1, 'exactly one nav stylesheet is injected')
   assert.ok(styles[0].textContent.includes('button:has(.hm-navLabel) > svg:first-child{display:none}'),
     'the stylesheet keeps a fast-path rule for the shell icon')
+  assert.ok(styles[0].textContent.includes(':not(:has(.hm-navGlyph)){display:none!important}'),
+    'the stylesheet hides wrapped foreign icon slots synchronously on frame 0')
+  assert.equal(manifest.dsh?.client?.immediately, true,
+    'client bundle enables immediate startup prefetch to avoid late nav appearance')
   assert.ok(harness.source.includes('data-hm-nav-hidden'),
     'the bundle also hides other row icons at runtime, independent of the DOM shape')
 }
@@ -1456,7 +1558,9 @@ async function exerciseMasterSwitch(harness) {
   assert.equal(toggle.props['aria-label'], t('master.label'), 'the switch keeps its accessible name')
   assert.equal(harness.mini.text().includes(t('master.label')), false, 'the visible 记忆功能 text is gone')
   assert.ok(harness.mini.text().includes(t('section.title')), 'the header keeps the title')
-  assert.ok(harness.mini.text().includes(t('section.subtitle')), 'the header keeps the description')
+  assert.ok(harness.mini.text().includes(t('backend.active.local')), 'the header shows compact active mode marker')
+  assert.ok(harness.mini.text().includes('auto/glm-5.3-flash'), 'the header shows compact model name')
+  assert.equal(harness.mini.text().includes(t('section.subtitle')), false, 'verbose header subtitle sentence is trimmed')
   assert.ok(findButton(harness, t('tabs.personal')) !== undefined, 'the tabs render while enabled')
   assert.ok(findInput(harness, (props) => props.type === 'search') !== undefined, 'the search renders while enabled')
 
@@ -1470,7 +1574,7 @@ async function exerciseMasterSwitch(harness) {
 
   const offText = harness.mini.text()
   assert.equal(findButton(harness, t('tabs.personal')), undefined, 'the tabs disappear when the switch is off')
-  assert.equal(offText.includes(t('files.title')), false, 'the files header disappears when the switch is off')
+  assert.equal(offText.includes(t('personal.title')), false, 'the personal header disappears when the switch is off')
   assert.equal(offText.includes(t('memhub.title')), false, 'the MemHub card disappears when the switch is off')
   assert.equal(offText.includes(t('diag.title')), false, 'the diagnostics card disappears when the switch is off')
   assert.equal(offText.includes(t('activity.title')), false, 'the activity list disappears when the switch is off')
@@ -1496,21 +1600,23 @@ async function exerciseWorkspaceBlocks(harness) {
   assert.equal(harness.mini.text().includes(t('project.workspace')), false, 'no workspace text on 个人')
   const searchBox = findInput(harness, (props) => props.type === 'search')
   assert.ok(searchBox !== undefined, 'the search field renders')
-  const filesHead = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-filesHead')
-  assert.ok(filesHead !== undefined && harness.mini.textOf(filesHead).includes(t('files.title')),
-    '文件 sits in the same header row as the search field')
+  const personalHead = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-personalHead')
+  assert.ok(personalHead !== undefined && harness.mini.textOf(personalHead).includes(t('personal.title')),
+    '个人记忆 sits in the same header row as the search field')
   const personalRefresh = findByLabel(harness, t('files.refresh'))
-  assert.ok(personalRefresh !== undefined, '个人 keeps the refresh button in the 文件 header')
-  assert.ok(hostsOf(harness).indexOf(searchBox) > hostsOf(harness).indexOf(filesHead),
-    '个人 keeps the search inside the 文件 header')
+  assert.ok(personalRefresh !== undefined, '个人 keeps the refresh button in the personal header')
+  assert.ok(hostsOf(harness).indexOf(searchBox) > hostsOf(harness).indexOf(personalHead),
+    '个人 keeps the search inside the personal header')
 
   await click(harness, t('tabs.workspace'))
-  assert.equal(hostsOf(harness).filter((node) => String(node.props?.className ?? '') === 'hm-filesHead').length, 0,
-    'the 文件 header is hidden on 项目与会话')
+  assert.equal(hostsOf(harness).filter((node) => String(node.props?.className ?? '') === 'hm-personalHead').length, 0,
+    'the personal header is hidden on 项目与会话')
   const workspaceNodes = hostsOf(harness)
   const workspaceSearch = findInput(harness, (props) => props.type === 'search')
   assert.ok(workspaceSearch !== undefined, 'the search field moves into the workspace row')
   const pill = findByLabel(harness, t('project.select'))
+  assert.ok(String(pill.props?.className ?? '').includes('hm-pillFixed'),
+    'project picker uses fixed width with horizontal label scroll')
   assert.ok(workspaceNodes.indexOf(workspaceSearch) > workspaceNodes.indexOf(pill),
     'the search sits to the right of the project pill on the same row')
   const workspaceRefresh = findByLabel(harness, t('files.refresh'))
@@ -1520,11 +1626,18 @@ async function exerciseWorkspaceBlocks(harness) {
   assert.equal(pill.props['aria-expanded'], 'false', 'the picker starts closed')
   assert.ok(harness.mini.textOf(pill).includes(STATUS.project.title), 'the picker shows the current project')
 
-  // Two separate blocks, not one merged list.
-  assert.ok(harness.mini.text().includes(t('project.memories')), 'the 项目记忆 block head renders')
-  assert.ok(harness.mini.text().includes(t('session.memories')), 'the 会话记忆 block head renders')
-  assert.ok(harness.mini.text().includes(PROJECT_ITEM.content), 'project memories render in their own block')
-  assert.ok(harness.mini.text().includes(SESSION_ITEMS[0].content), 'session memories render in their own block')
+  // Segmented toggle keeps one list on screen at a time (project first, session on switch).
+  assert.ok(findButton(harness, `${t('project.memories')} (${PAGE_TOTAL})`) !== undefined,
+    'workspace renders project segmented tab with count')
+  assert.ok(findButton(harness, `${t('session.memories')} (${PAGE_TOTAL})`) !== undefined,
+    'workspace renders session segmented tab with count')
+  assert.ok(harness.mini.text().includes(PROJECT_ITEM.content), 'project memories render in project view')
+  assert.equal(harness.mini.text().includes(SESSION_ITEMS[0].content), false,
+    'session memories stay hidden until switched so only one list renders at a time')
+  assert.equal(hostsOf(harness).filter((node) => String(node.props?.className ?? '').includes('hm-fileIcon')).length, 0,
+    'workspace cards unify with personal cards and drop fake file icons')
+  assert.equal(workspaceSearch.props.placeholder, t('search.placeholderProject'),
+    'workspace project search uses project-specific placeholder')
 
   const listBodies = () => harness.fetchCalls
     .filter((call) => call.url === '/api/hy-memory/list')
@@ -1562,18 +1675,26 @@ async function exerciseWorkspaceBlocks(harness) {
   assert.ok(findButton(harness, t('row.forget')) !== undefined, 'project memories can be forgotten too')
   assert.equal(findButton(harness, t('row.edit')), undefined, 'project memories are not editable')
 
+  // Single-row delete uses optimistic removal + 5s undo bar instead of blocking modal.
   await activate(harness, findButton(harness, t('row.delete')), 'the delete action')
-  assert.ok(harness.mini.text().includes(t('row.confirmDelete.title')), 'deleting asks for confirmation first')
-  assert.equal(lastCall(harness, '/api/hy-memory/delete'), undefined, 'nothing is deleted before the confirmation')
-  await activate(harness, findButton(harness, t('row.confirmDelete.cancel')), 'the cancel button')
-  assert.equal(harness.mini.text().includes(t('row.confirmDelete.title')), false, 'cancelling closes the confirmation')
+  assert.ok(harness.mini.text().includes(t('row.deletedUndoHint')), 'deleting shows the undo bar')
+  assert.equal(harness.mini.text().includes(PROJECT_ITEM.content), false, 'deleted row is removed optimistically')
+  assert.equal(lastCall(harness, '/api/hy-memory/delete'), undefined, 'nothing is deleted during the undo window')
+  await activate(harness, findButton(harness, t('row.undo')), 'the undo button')
+  assert.equal(harness.mini.text().includes(t('row.deletedUndoHint')), false, 'undo dismisses the undo bar')
+  assert.ok(harness.mini.text().includes(PROJECT_ITEM.content), 'undo restores the memory row')
+  await harness.scheduler.advance(5500)
+  assert.equal(lastCall(harness, '/api/hy-memory/delete'), undefined, 'undone delete never calls /delete')
 }
 
 async function exerciseSessionGrouping(harness) {
   const t = await mountSection(harness, 'zh')
   await click(harness, t('tabs.workspace'))
+  await click(harness, `${t('session.memories')} (${PAGE_TOTAL})`)
 
   assert.ok(harness.mini.text().includes(t('session.memories')), 'the 会话记忆 block head renders')
+  assert.equal(findInput(harness, (props) => props.type === 'search').props.placeholder, t('search.placeholderSession'),
+    'workspace session view updates search placeholder')
 
   const sessionsCall = lastCall(harness, '/api/hy-memory/sessions')
   assert.ok(sessionsCall !== undefined, 'the session list is read through POST /sessions')
@@ -1607,7 +1728,7 @@ async function exerciseSessionGrouping(harness) {
 async function exerciseFileRows(harness) {
   const t = await mountSection(harness, 'zh')
   const text = harness.mini.text()
-  assert.ok(text.includes(PERSONAL_ITEM.content), 'the card title derives from the memory body')
+  assert.ok(text.includes(PERSONAL_ITEM.content), 'the personal card renders memory body directly')
   assert.ok(
     text.includes(t('row.updatedAt', { time: t('time.minutes', { n: 1 }) })),
     'the card shows a muted relative date line',
@@ -1615,27 +1736,51 @@ async function exerciseFileRows(harness) {
 
   const cards = hostsOf(harness).filter((node) => node.type === 'li')
   assert.equal(cards.length, 1, 'one rounded card per memory')
-  assert.ok(String(cards[0].props.className).includes('hm-file'), 'the card uses the file-row shell')
-  assert.equal(hostsOf(harness).filter((node) => String(node.props?.className ?? '').includes('hm-fileIcon')).length, 1,
-    'each card carries a square icon badge')
+  assert.ok(String(cards[0].props.className).includes('hm-pCard'), 'personal memories use Scheme A personal cards')
+  assert.equal(hostsOf(harness).filter((node) => String(node.props?.className ?? '').includes('hm-fileIcon')).length, 0,
+    'Scheme A drops the fake file icon on personal memories')
   assert.ok(findByLabel(harness, t('row.actions')) !== undefined, 'each card carries its action button')
 
-  const main = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-fileMain')
-  assert.ok(main !== undefined, 'the row content area is its own control')
-  assert.equal(main.props['aria-expanded'], 'false', 'the row starts collapsed')
-  await activate(harness, main, 'the row content area')
-  const expanded = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-fileMain')
+  // Front-row recalled badge opens Why recalled directly.
+  const whyChip = hostsOf(harness).find((node) => (
+    node.type === 'button' && String(node.props?.className ?? '').includes('hm-whyChip')
+  ))
+  assert.ok(whyChip !== undefined, 'recalled personal memory surfaces a front-row recalled chip')
+  await activate(harness, whyChip, 'front-row why chip')
+  assertPost(harness, '/api/hy-memory/explain', { id: PERSONAL_ITEM.id })
+  await click(harness, t('common.close'))
+
+  // Tag chip triggers tag-filtered list request.
+  const tagButtons = hostsOf(harness).filter((node) => (
+    node.type === 'button' && String(node.props?.className ?? '').includes('hm-pTag') && harness.mini.textOf(node) === 'release'
+  ))
+  assert.equal(tagButtons.length, 1, 'personal card renders clickable tag chips')
+  await activate(harness, tagButtons[0], 'tag chip')
+  const taggedCall = harness.fetchCalls.filter((call) => call.url === '/api/hy-memory/list').pop()
+  assert.equal(JSON.parse(taggedCall.options.body).tag, 'release', 'clicking a tag chip filters the personal list')
+
+  // Inline "+ Add memory" composer posts /api/hy-memory/add.
+  await click(harness, `+ ${t('personal.add')}`)
+  const addBox = hostsOf(harness).find((node) => node.type === 'textarea' && node.props?.['aria-label'] === t('personal.add'))
+  assert.ok(addBox !== undefined, 'add memory composer opens a textarea')
+  addBox.props.onChange({ target: { value: '偏好简洁结论先行' } })
+  await settle()
+  await click(harness, t('personal.addSave'))
+  assertPost(harness, '/api/hy-memory/add', { tier: 'personal', content: '偏好简洁结论先行' })
+  assert.ok(harness.mini.text().includes(t('personal.added')), 'adding a memory shows inline confirmation')
+
+  const main = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-pCardMain')
+  assert.ok(main !== undefined, 'the card content area is its own control')
+  assert.equal(main.props['aria-expanded'], 'false', 'the card starts clamped')
+  await activate(harness, main, 'the card content area')
+  const expanded = hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-pCardMain')
   assert.equal(expanded.props['aria-expanded'], 'true', 'clicking the content expands it')
-  assert.ok(hostsOf(harness).some((node) => String(node.props?.className ?? '').includes('hm-fileBody')),
-    'the expanded row renders the full memory body')
-  await activate(harness, expanded, 'the expanded row content area')
+  await activate(harness, expanded, 'the expanded card content area')
   assert.equal(
-    hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-fileMain').props['aria-expanded'],
+    hostsOf(harness).find((node) => String(node.props?.className ?? '') === 'hm-pCardMain').props['aria-expanded'],
     'false',
     'clicking again collapses it',
   )
-  assert.equal(hostsOf(harness).some((node) => String(node.props?.className ?? '').includes('hm-fileBody')), false,
-    'the body leaves the tree when collapsed')
 
   await activate(harness, findByLabel(harness, t('row.actions')), 'the row action button')
   await activate(harness, findButton(harness, t('row.copy')), 'the copy action')
@@ -1665,6 +1810,7 @@ async function exercisePagination(harness) {
   assert.ok(sizeSelect !== undefined, 'the page-size selector renders')
   sizeSelect.props.onChange({ target: { value: '50' } })
   await settle()
+  assertPost(harness, '/api/hy-memory/settings/set', { patch: { ui: { pageSizes: { personal: 50 } } } })
   assert.equal(personalCall().limit, 50, 'changing the page size refetches with it')
   assert.equal(personalCall().offset, 0, 'changing the page size returns to page 1')
   assert.ok(harness.mini.text().includes(t('pager.page', { page: 1, pages: 1 })), '45 rows fit on one page of 50')
@@ -1676,16 +1822,14 @@ async function exercisePagination(harness) {
   assert.equal(sessionCall().limit, 20, '会话记忆 keeps its own page size')
   assert.equal(projectCall().offset, 0, '项目记忆 starts on its own first page')
   assert.equal(sessionCall().offset, 0, '会话记忆 starts on its own first page')
-  assert.equal(hostsOf(harness).filter((node) => String(node.props?.className ?? '') === 'hm-pager').length, 2,
-    'each workspace block renders its own pager')
+  assert.equal(hostsOf(harness).filter((node) => String(node.props?.className ?? '') === 'hm-pager').length, 1,
+    'segmented workspace view renders one pager at a time')
 
-  const nextButtons = () => hostsOf(harness)
-    .filter((node) => node.type === 'button' && (node.props ?? {})['aria-label'] === t('pager.next'))
-  assert.equal(nextButtons().length, 2, 'both block pagers render their navigation')
-  await activate(harness, nextButtons()[0], 'the project pager next button')
+  await activate(harness, findByLabel(harness, t('pager.next')), 'the project pager next button')
   assert.equal(projectCall().offset, 20, 'the project block paginates on its own')
   assert.equal(sessionCall().offset, 0, 'moving the project page leaves the session page alone')
-  await activate(harness, nextButtons()[1], 'the session pager next button')
+  await click(harness, `${t('session.memories')} (${PAGE_TOTAL})`)
+  await activate(harness, findByLabel(harness, t('pager.next')), 'the session pager next button')
   assert.equal(sessionCall().offset, 20, 'the session block paginates on its own')
   assert.equal(projectCall().offset, 20, 'the project page stays where it was')
 }
@@ -1697,16 +1841,16 @@ async function exercisePersonalDelete(harness) {
   assert.ok(findButton(harness, t('row.delete')) !== undefined, 'personal rows now offer delete')
 
   await activate(harness, findButton(harness, t('row.delete')), 'the personal delete action')
-  assert.ok(harness.mini.text().includes(t('row.confirmDelete.title')), 'personal delete asks for confirmation first')
-  assert.equal(lastCall(harness, '/api/hy-memory/delete'), undefined, 'nothing is deleted before the confirmation')
+  assert.ok(harness.mini.text().includes(t('row.deletedUndoHint')), 'personal delete shows undo bar')
+  assert.equal(lastCall(harness, '/api/hy-memory/delete'), undefined, 'nothing is deleted before the undo window expires')
 
-  await activate(harness, findButton(harness, t('row.confirmDelete.confirm')), 'the confirm button')
+  await harness.scheduler.advance(5100)
   assertPost(harness, '/api/hy-memory/delete', { tier: 'personal', id: PERSONAL_ITEM.id })
 }
 
 async function exerciseMemhubMissing(harness) {
   const t = await mountSection(harness, 'zh')
-  await click(harness, t('tabs.engine'))
+  await click(harness, t('tabs.data'))
   const text = harness.mini.text()
   assert.ok(text.includes(t('memhub.title')), 'the MemHub card still renders when MemHub is absent')
   assert.ok(text.includes(t('memhub.missing')), 'the absent card states MemHub is not installed')
@@ -1715,24 +1859,17 @@ async function exerciseMemhubMissing(harness) {
   assert.equal(findButton(harness, t('memhub.import')), undefined, 'import is hidden when MemHub is absent')
   assert.equal(hostsOf(harness).filter((node) => String(node.props?.className ?? '').includes('hm-cardMissing')).length, 1,
     'the absent card uses the dashed variant')
-  assert.equal(findButtons(harness, t('common.details')).length, 2,
-    'the absent MemHub card adds no toggle: only diagnostics and the engine keep one')
+  assert.equal(findButtons(harness, t('common.details')).length, 0,
+    'the absent MemHub card on Data & sync adds no details toggle')
 }
 
 async function exerciseFooterAndTokens(harness) {
   const t = await mountSection(harness, 'zh')
-  // Diagnostics moved to the engine tab; the footer stays on every tab.
+  // Repo link and update check moved out of per-tab footers into the About tab.
+  assert.equal(hostsOf(harness).filter((node) => node.type === 'footer').length, 0,
+    'no duplicated footer renders under content tabs')
   await click(harness, t('tabs.engine'))
   const text = harness.mini.text()
-
-  // Repository link: status.package.repoUrl, made web-safe, opened in a new tab.
-  const link = hostsOf(harness).find((node) => (
-    node.type === 'a' && (node.props ?? {}).href === 'https://github.com/example/dsh-hy-memory'
-  ))
-  assert.ok(link !== undefined, 'the footer links the repository from status.package.repoUrl')
-  assert.equal(link.props.target, '_blank', 'the repository link opens in a new tab')
-  assert.ok(String(link.props.rel).includes('noopener'), 'the repository link uses rel=noopener')
-  assert.equal(link.props['aria-label'], t('update.repo'), 'the icon link carries an accessible name')
 
   // Memory footprint line from status.context.
   assert.ok(text.includes(t('diag.memoryTokens', { round: 120, total: 3400 })),
@@ -1752,12 +1889,8 @@ async function exerciseFooterAndTokens(harness) {
     'the engine card starts collapsed')
   assert.ok(harness.mini.text().includes(t('engine.summaryFollow', { model: 'auto/glm-5.3-flash' })),
     'the collapsed card states which model it follows')
-  // On the engine tab the cards render in order usage, engine, diagnostics,
-  // MemHub, so the engine toggle is the first one.
   const detailsButtons = findButtons(harness, t('common.details'))
   assert.ok(detailsButtons.length >= 2, 'diagnostics and engine each keep a details toggle')
-  // Engine tab order is usage, engine, diagnostics, MemHub. The usage card has no
-  // toggle, so the first 详细信息 button belongs to the engine card.
   const engineSections = hostsOf(harness).filter((node) => node.type === 'section'
     && String(harness.mini.textOf(node)).includes(t('engine.title')))
   assert.ok(engineSections.length > 0, 'the engine card exists')
@@ -1766,20 +1899,30 @@ async function exerciseFooterAndTokens(harness) {
   ))
   assert.ok(toggleButtons.length >= 2, 'the engine and diagnostics cards each keep a toggle')
   await activate(harness, toggleButtons[0], 'the engine expand toggle')
-  // The model picker is the shell-style PickerPill (a button that opens a menu),
-  // not a native select: a select cannot scroll or ellipsize long model ids.
   const modelPickers = hostsOf(harness).filter((node) => (
     node.type === 'button' && node.props?.['aria-haspopup'] === 'menu' && node.props?.['aria-label'] === t('engine.model')
   ))
   assert.ok(modelPickers.length >= 1, 'the engine form has a model picker')
-  // The menu must scroll for long lists and ellipsize long ids, the two things
-  // a native select could not do.
   assert.match(harness.source, /\.hm-menuCard \{[^}]*max-height:280px[^}]*overflow:auto/,
     'the dropdown scrolls instead of overflowing the panel')
   assert.match(harness.source, /\.hm-menuItemLabel \{[^}]*text-overflow:ellipsis/,
     'long option labels are ellipsized')
+  assert.equal(hostsOf(harness).filter((node) => node.type === 'input' && node.props?.type === 'number').length, 0,
+    'advanced numeric engine parameters start collapsed behind Advanced parameters')
+  await click(harness, t('engine.advanced'))
   const numbers = hostsOf(harness).filter((node) => node.type === 'input' && node.props?.type === 'number')
-  assert.ok(numbers.length >= 6, 'the engine form exposes budget, timeout, half-life, concurrency, cap and retry limit')
+  assert.ok(numbers.length >= 6, 'expanding advanced parameters exposes budget, timeout, half-life, concurrency, cap and retry limit')
+
+  // Diagnostics details collapse raw JSON by default and offer Copy diagnostics JSON.
+  await activate(harness, findButtons(harness, t('common.details'))[0], 'the diagnostics details toggle')
+  assert.equal(hostsOf(harness).filter((node) => node.type === 'pre' && String(node.props?.className ?? '') === 'hm-pre').length, 0,
+    'raw diagnostics JSON stays hidden until explicitly expanded')
+  await click(harness, t('diag.copyJson'))
+  assert.ok(harness.clipboardWrites.some((entry) => entry.includes('"sidecar"')),
+    'copy diagnostics JSON writes serialized status to clipboard')
+  await click(harness, t('diag.showRaw'))
+  assert.equal(hostsOf(harness).filter((node) => node.type === 'pre' && String(node.props?.className ?? '') === 'hm-pre').length, 1,
+    'Show raw JSON expands the status JSON block')
 
   const tokenInput = numbers[0]
   tokenInput.props.onChange({ target: { value: '8192' } })
@@ -1793,6 +1936,38 @@ async function exerciseFooterAndTokens(harness) {
   assert.deepEqual(JSON.parse(saved.options.body).patch.llm.disableReasoning, true,
     'the reasoning switch is part of the patch')
 
+  // Interactive 7-day usage bars: clicking a day reveals its exact metrics in the chart header.
+  const recallBar21 = hostsOf(harness).find((node) => (
+    node.type === 'button' && String(node.props?.className ?? '') === 'hm-daysBar'
+    && String(node.props?.['aria-label'] ?? '').startsWith('2026-12-21')
+  ))
+  assert.ok(recallBar21 !== undefined, '7-day recall bar is a clickable button')
+  await activate(harness, recallBar21, 'click 2026-12-21 recall bar')
+  assert.ok(harness.mini.text().includes(t('usage.dayRecallDetail', { day: '12-21', tokens: '1,200', turns: 4, items: 9 })),
+    'clicking a recall bar displays that day’s exact recall metrics')
+
+  // Switch to About tab: repo link, issue submission link, changelog, usage guide, and update check live here.
+  await click(harness, t('tabs.about'))
+  const aboutText = harness.mini.text()
+  assert.ok(aboutText.includes(t('about.changelogTitle')), 'About tab renders the recent changelog section')
+  assert.ok(aboutText.includes('初始版本摘要'), 'About tab renders changelog entries from status.package.changelog')
+  assert.ok(aboutText.includes(t('about.guideTitle')), 'About tab renders module info and usage guide')
+  assert.equal(hostsOf(harness).filter((node) => String(node.props?.className ?? '') === 'hm-guideIcon').length, 4,
+    'About tab renders icons for all four feature guide items')
+
+  const link = hostsOf(harness).find((node) => (
+    node.type === 'a' && (node.props ?? {}).href === 'https://github.com/example/dsh-hy-memory'
+  ))
+  assert.ok(link !== undefined, 'About tab links the repository from status.package.repoUrl')
+  assert.equal(link.props.target, '_blank', 'the repository link opens in a new tab')
+  assert.ok(String(link.props.rel).includes('noopener'), 'the repository link uses rel=noopener')
+  assert.equal(link.props['aria-label'], t('update.repo'), 'the repo link carries an accessible name')
+
+  const issueLink = hostsOf(harness).find((node) => (
+    node.type === 'a' && (node.props ?? {}).href === 'https://github.com/example/dsh-hy-memory/issues/new'
+  ))
+  assert.ok(issueLink !== undefined, 'About tab exposes a direct GitHub New Issue link')
+
   // The automatic check: exactly one, without force, before any click.
   const updateCalls = () => harness.fetchCalls.filter((call) => call.url === '/api/hy-memory/update/check')
   assert.equal(updateCalls().length, 1, 'mounting the panel runs exactly one automatic update check')
@@ -1802,7 +1977,7 @@ async function exerciseFooterAndTokens(harness) {
     'a current install shows no update notice')
 
   // Manual 检查更新 is the force-refresh path.
-  assert.ok(findButton(harness, t('update.check')) !== undefined, 'the update check button renders')
+  assert.ok(findButton(harness, t('update.check')) !== undefined, 'the update check button renders in About tab')
   await click(harness, t('update.check'))
   assertPost(harness, '/api/hy-memory/update/check', { force: true })
   assert.ok(harness.mini.text().includes(t('update.latest', { current: '0.1.0', latest: '0.1.0' })),
@@ -1818,9 +1993,12 @@ async function exerciseFooterAndTokens(harness) {
 
 async function exerciseUpdateBehind(harness) {
   const t = await mountSection(harness, 'zh')
+  await click(harness, t('tabs.about'))
   await click(harness, t('update.check'))
   assert.ok(harness.mini.text().includes(t('update.behind', { latest: '0.2.0', current: '0.1.0' })),
     'a newer release names the published version and the local one')
+  assert.ok(harness.mini.text().includes('全新个人记忆卡片与关于页面'),
+    'remote release notes render when a newer release is available')
   const release = hostsOf(harness).find((node) => (
     node.type === 'a' && String((node.props ?? {}).href ?? '').includes('/releases/tag/v0.2.0')
   ))
@@ -1839,6 +2017,7 @@ async function exerciseUpdateBehind(harness) {
 
 async function exerciseUpdateError(harness) {
   const t = await mountSection(harness, 'zh')
+  await click(harness, t('tabs.about'))
   await click(harness, t('update.check'))
   assert.ok(harness.mini.text().includes(t('update.failed')), 'a failed check renders a short failure line')
   assert.equal(harness.mini.text().includes(t('update.latest', { current: '0.1.0', latest: '0.1.0' })), false,
@@ -1849,8 +2028,9 @@ async function exerciseUpdateError(harness) {
 
 async function exerciseAutoUpdateNotice(harness) {
   const t = await mountSection(harness, 'zh')
+  await click(harness, `${t('tabs.about')} •`)
   const pills = () => hostsOf(harness).filter((node) => String(node.props?.className ?? '') === 'hm-updatePill')
-  assert.equal(pills().length, 1, 'a behind:true automatic result renders one quiet notice pill')
+  assert.equal(pills().length, 1, 'a behind:true automatic result renders one quiet notice pill in About')
   const pill = pills()[0]
   assert.equal(harness.mini.textOf(pill), t('update.newVersion', { version: '0.2.0' }),
     'the pill names the new version')
@@ -1891,11 +2071,14 @@ async function exerciseForget(harness) {
 
 async function exerciseDuplicates(harness) {
   const t = await mountSection(harness, 'zh')
-  // Duplicate cleanup sits in the diagnostics card, which is engine configuration.
+  // Duplicate cleanup stays in Diagnostics on Engine; destructive actions moved to Data & sync.
   await click(harness, t('tabs.engine'))
   assert.ok(findButton(harness, t('dupes.action')) !== undefined, 'the diagnostics card offers 整理重复项')
-  const dangerButtons = hostsOf(harness).filter((node) => String(node.props?.className ?? '').includes('hm-dangerAction'))
-  assert.ok(dangerButtons.length >= 1, 'destructive actions carry the red class')
+  assert.equal(
+    hostsOf(harness).filter((node) => String(node.props?.className ?? '').includes('hm-dangerAction')).length,
+    0,
+    'diagnostics no longer mixes destructive red buttons with routine maintenance',
+  )
   const rowHosts = hostsOf(harness).filter((node) => String(node.props?.className ?? '') === 'hm-dupeRow')
   assert.equal(rowHosts.length, 1, 'both diagnostics actions share one row')
   assert.equal(lastCall(harness, '/api/hy-memory/duplicates'), undefined, 'nothing is scanned before the click')
@@ -2000,6 +2183,7 @@ async function exerciseWhyOffered(harness) {
 
 async function exerciseInjectedText(harness) {
   const t = await mountSection(harness, 'zh')
+  await click(harness, t('tabs.engine'))
   await click(harness, t('activity.title'))
   await harness.scheduler.advance(3000)
 
@@ -2019,6 +2203,7 @@ async function exerciseInjectedText(harness) {
 
 async function exerciseInjectedMissing(harness) {
   const t = await mountSection(harness, 'zh')
+  await click(harness, t('tabs.engine'))
   await click(harness, t('activity.title'))
   await harness.scheduler.advance(3000)
   await activate(harness, findByLabel(harness, t('injected.open')), 'the recall entry')
@@ -2029,7 +2214,9 @@ async function exerciseInjectedMissing(harness) {
 
 async function exercisePurgeGate(harness) {
   const t = await mountSection(harness, 'zh')
-  await click(harness, t('tabs.engine'))
+  await click(harness, t('tabs.data'))
+  const dangerButtons = hostsOf(harness).filter((node) => String(node.props?.className ?? '').includes('hm-dangerAction'))
+  assert.ok(dangerButtons.length >= 2, 'destructive actions live in the dedicated danger zone on Data & sync')
   assert.equal(lastCall(harness, '/api/hy-memory/purge'), undefined, 'nothing is purged before the user asks')
 
   await click(harness, t('purge.action'))
@@ -2062,7 +2249,7 @@ async function exercisePurgeGate(harness) {
 
 async function exercisePurgeRefused(harness) {
   const t = await mountSection(harness, 'zh')
-  await click(harness, t('tabs.engine'))
+  await click(harness, t('tabs.data'))
   await click(harness, t('purge.action'))
   findInput(harness, (props) => props['aria-label'] === t('purge.hint')).props.onChange({ target: { value: 'PURGE' } })
   await settle()
@@ -2262,6 +2449,37 @@ const sdk2017Run = await run({
   await click(sdk2017Run, t('diag.sdkRetryUpgrade'))
   assertPost(sdk2017Run, '/api/hy-memory/start', {})
 
+  // Open Memory engine details and check outputTokenParameter tooltip + save feedback.
+  const detailButtons = findButtons(sdk2017Run, t('common.details'))
+  for (const btn of detailButtons) await activate(sdk2017Run, btn, 'details toggle')
+  await click(sdk2017Run, t('engine.advanced'))
+  const outputParamField = hostsOf(sdk2017Run).find((node) => node.type === 'label' && node.props?.title === t('engine.outputTokenHint'))
+  assert.ok(outputParamField !== undefined, 'outputTokenParameter keeps its hint as a hover tooltip')
+  await click(sdk2017Run, t('engine.save'))
+  assert.ok(sdk2017Run.mini.text().includes(`✓ ${t('engine.savedBtn')}`), 'engine save button shows ✓ confirmation after saving')
+  assert.ok(sdk2017Run.mini.text().includes(t('engine.saved')), 'engine save shows inline saved status hint')
+  await sdk2017Run.scheduler.advance(3000)
+  assert.ok(findButton(sdk2017Run, t('engine.save')) !== undefined, 'engine save button reverts to Save after a few seconds')
+
+  // Switch embedding mode to remote, fill Base URL + model + dims, and verify settings/set patch.
+  const embTrigger = findByLabel(sdk2017Run, t('engine.embeddingMode'))
+  assert.ok(embTrigger !== undefined, 'embedding mode menu renders inside Memory engine')
+  await activate(sdk2017Run, embTrigger, 'embedding mode picker')
+  await click(sdk2017Run, t('engine.embeddingRemote'))
+  const baseUrlInput = findInput(sdk2017Run, (props) => props['aria-label'] === t('engine.embeddingBaseURL'))
+  const embModelInput = findInput(sdk2017Run, (props) => props['aria-label'] === t('engine.embeddingModel'))
+  assert.ok(baseUrlInput !== undefined && embModelInput !== undefined, 'remote embedding fields render when remote is selected')
+  baseUrlInput.props.onChange({ target: { value: 'https://embed.example/v1' } })
+  embModelInput.props.onChange({ target: { value: 'BAAI/bge-m3' } })
+  await settle()
+  await click(sdk2017Run, t('engine.save'))
+  const lastEngineSet = sdk2017Run.fetchCalls.filter((call) => call.url === '/api/hy-memory/settings/set').pop()
+  assert.equal(JSON.parse(lastEngineSet.options.body).patch.embedding.mode, 'remote')
+  assert.equal(JSON.parse(lastEngineSet.options.body).patch.embedding.baseURL, 'https://embed.example/v1')
+  assert.equal(JSON.parse(lastEngineSet.options.body).patch.embedding.model, 'BAAI/bge-m3')
+
+  // Lossless backup & restore now live on the dedicated Data & sync tab.
+  await click(sdk2017Run, t('tabs.data'))
   await click(sdk2017Run, t('snapshot.export'))
   assertPost(sdk2017Run, '/api/hy-memory/snapshot/export', { includeEmbeddings: true })
   assert.ok(sdk2017Run.mini.text().includes('/tmp/snapshots/hy-memory-snapshot-2026-12-22.json'), 'snapshot export shows path')
@@ -2277,11 +2495,6 @@ const sdk2017Run = await run({
     requireEmpty: true,
   })
   assert.ok(sdk2017Run.mini.text().includes('已恢复 5 条记忆'), 'restore reports imported count')
-
-  // Open Memory engine details and check outputTokenParameter hint.
-  const detailButtons = findButtons(sdk2017Run, t('common.details'))
-  for (const btn of detailButtons) await activate(sdk2017Run, btn, 'details toggle')
-  assert.ok(sdk2017Run.mini.text().includes(t('engine.outputTokenHint')), 'outputTokenParameter hint renders in engine card')
 }
 sdk2017Run.mini.unmount()
 
@@ -2304,6 +2517,179 @@ const upgradingBannerRun = await run({
   assert.ok(engineText.includes('HTTP 503: AiSpot: system cpu overloaded'), 'upstream root cause detail renders alongside LLM_ERROR')
 }
 upgradingBannerRun.mini.unmount()
+
+// MemHub bridge mode: hides local tier tabs, shows broker status & recall usage,
+// and lets the user switch back to standalone local mode.
+const bridgeOnlineRun = await run({
+  withPrimitives: true,
+  label: 'memhub bridge online',
+  statusOverrides: {
+    backend: {
+      configured: 'auto',
+      active: 'memhub',
+      reason: 'memhub_paired',
+      broker: { ok: true, running: true, host: '127.0.0.1', port: 18765, hasCredential: true, grantedTools: ['om_recall'], errorCode: '' },
+    },
+  },
+})
+{
+  const t = await mountSection(bridgeOnlineRun, 'zh')
+  const text = bridgeOnlineRun.mini.text()
+  assert.ok(text.includes(t('backend.active.memhub')), 'bridge mode badge renders')
+  assert.ok(text.includes(':18765'), 'broker port renders in bridge card')
+  assert.ok(text.includes('om_recall'), 'granted broker tools render')
+  assert.ok(text.includes(t('bridge.usageTitle')), 'bridge recall usage card renders')
+  assert.equal(findButton(bridgeOnlineRun, t('tabs.personal')), undefined, 'local tier tabs are hidden in bridge mode')
+  assert.equal(findButton(bridgeOnlineRun, t('bridge.eraseOldLocal')), undefined, 'destructive old-local erase stays collapsed by default in bridge mode')
+  await click(bridgeOnlineRun, t('bridge.oldLocalToggle'))
+  assert.ok(findButton(bridgeOnlineRun, t('bridge.eraseOldLocal')) !== undefined, 'expanding old-local disclosure reveals the erase button')
+  const modeTrigger = findByLabel(bridgeOnlineRun, t('backend.title'))
+  assert.ok(modeTrigger !== undefined, 'backend mode renders as a menu selector')
+  await activate(bridgeOnlineRun, modeTrigger, 'backend mode picker')
+  await click(bridgeOnlineRun, t('backend.mode.local'))
+  assertPost(bridgeOnlineRun, '/api/hy-memory/settings/set', { patch: { backend: { mode: 'local' } } })
+}
+bridgeOnlineRun.mini.unmount()
+
+const bridgeOfflineRun = await run({
+  withPrimitives: true,
+  label: 'memhub bridge offline',
+  statusOverrides: {
+    backend: {
+      configured: 'auto',
+      active: 'memhub',
+      reason: 'memhub_paired',
+      broker: { ok: false, running: false, host: '', port: 0, hasCredential: true, grantedTools: null, errorCode: 'broker_unavailable' },
+    },
+  },
+})
+{
+  const t = await mountSection(bridgeOfflineRun, 'zh')
+  const text = bridgeOfflineRun.mini.text()
+  assert.ok(text.includes(t('bridge.banner.title')), 'offline MemHub bridge shows dedicated banner')
+  assert.ok(findButton(bridgeOfflineRun, t('bridge.switchLocal')) !== undefined, 'offline banner offers explicit switch to standalone local')
+}
+bridgeOfflineRun.mini.unmount()
+
+// P2 Right Sidebar: project/session/capture header, live latest recall, L3 summary, and segmented views.
+const sidebarRun = await run({ withPrimitives: true, label: 'right sidebar P2' })
+{
+  const dictionaries = dictionariesOf(sidebarRun)
+  const t = makeTranslator(dictionaries.zh)
+  const pane = sidebarRun.slotRegistrations.find((entry) => entry.options.name === 'sidebar.right.pane.tab')
+  assert.ok(pane !== undefined, 'right sidebar pane slot is registered')
+  sidebarRun.mini.mount(sidebarRun.mini.lib.createElement(pane.component, {
+    sessionId: 'sess-a1b2c3d4',
+    t,
+    translate: t,
+    subscribeLocale: () => () => {},
+    localeSnapshot: () => 'zh',
+  }))
+  await settle()
+
+  const text = sidebarRun.mini.text()
+  assert.ok(text.includes(STATUS.project.title), 'sidebar header displays current project title')
+  assert.ok(text.includes('sess-a1b2c3d4'), 'sidebar header shows current session id')
+  assert.ok(text.includes(t('sidebar.latestRecall')), 'sidebar renders live latest recall section')
+  assert.ok(text.includes('remember the release checklist'), 'latest recall lists recalled previews')
+  assert.ok(text.includes(t('sidebar.usedBadge')), 'recalled item displays likely_used badge')
+  assert.ok(text.includes('本会话完成了侧边栏结构升级与冒烟验证'), 'session tab surfaces matching L3 session summary')
+  assert.ok(text.includes(SESSION_ITEMS[0].content), 'session tab lists current session memories')
+
+  // Expand raw injected recall text.
+  await click(sidebarRun, t('sidebar.rawRecall'))
+  assert.ok(sidebarRun.mini.text().includes('injected memory'), 'clicking 原文 expands raw injected text')
+
+  // Toggle per-project capture directly from sidebar header.
+  await click(sidebarRun, t('sidebar.captureActive'))
+  assertPost(sidebarRun, '/api/hy-memory/settings/set', {
+    patch: { permissions: { disabledCaptureProjects: ['abcdef012345'] } },
+  })
+  assert.ok(sidebarRun.mini.text().includes(t('sidebar.capturePaused')), 'sidebar capture chip updates to paused')
+
+  // Switch to 本项目 segmented tab and filter.
+  await click(sidebarRun, `${t('sidebar.tabProject')} (${PAGE_TOTAL})`)
+  assert.ok(sidebarRun.mini.text().includes(PROJECT_ITEM.content), 'project segment lists project memories')
+  const filterInput = findInput(sidebarRun, (props) => props.placeholder === t('sidebar.filterProject'))
+  assert.ok(filterInput !== undefined, 'project segment renders inline filter input')
+  filterInput.props.onChange({ target: { value: 'no-such-term' } })
+  await settle()
+  assert.ok(sidebarRun.mini.text().includes(t('sidebar.filterEmpty')), 'inline project filter narrows rows')
+}
+sidebarRun.mini.unmount()
+
+// P3 Trajectory Views: custom tool cards for all 7 tools + session header badge opening sidebar.
+const trajectoryRun = await run({ withPrimitives: true, label: 'trajectory views P3' })
+{
+  const dictionaries = dictionariesOf(trajectoryRun)
+  const t = makeTranslator(dictionaries.zh)
+
+  // 1. Tab title renders PluginMark + title.
+  const tabTitleSlot = trajectoryRun.slotRegistrations.find((e) => e.options.name === 'sidebar.right.pane.tab.title')
+  trajectoryRun.mini.mount(trajectoryRun.mini.lib.createElement(tabTitleSlot.component, {
+    useTabInfo: () => ({ tab: { title: '记忆' } }),
+    translate: t,
+    subscribeLocale: () => () => {},
+    localeSnapshot: () => 'zh',
+  }))
+  await settle()
+  assert.ok(trajectoryRun.mini.text().includes('记忆'), 'sidebar tab title renders label')
+  assert.ok(hostsOf(trajectoryRun).some((n) => n.type === 'svg' && n.props?.viewBox === '11 11 42 42'),
+    'sidebar tab title renders PluginMark constellation svg')
+  trajectoryRun.mini.unmount()
+
+  // 2. memory_search custom trajectory card: 1-line summary + expandable hits.
+  const searchView = trajectoryRun.slotRegistrations.find((e) => e.options.name === 'tool.call.toolview' && e.options.key === 'memory_search')
+  trajectoryRun.mini.mount(trajectoryRun.mini.lib.createElement(searchView.component, {
+    toolName: 'memory_search',
+    phase: 'result',
+    block: {
+      kind: 'tool-result',
+      call: { name: 'memory_search', argsRaw: JSON.stringify({ query: '发布流程' }) },
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          items: [
+            { id: 'm1', tier: 'personal', content: '发版需要验证码 K3M9', score: 0.91 },
+            { id: 'p1', tier: 'project', content: '使用 deploy-local.mjs 部署', score: 0.82 },
+          ],
+        }),
+      }],
+    },
+    translate: t,
+    subscribeLocale: () => () => {},
+    localeSnapshot: () => 'zh',
+  }))
+  await settle()
+  assert.ok(trajectoryRun.mini.text().includes(t('tool.search.title')), 'memory_search card renders natural-language title')
+  assert.ok(trajectoryRun.mini.text().includes('发布流程'), 'memory_search card shows query')
+  assert.ok(trajectoryRun.mini.text().includes('命中 2 条'), 'memory_search card shows hit count and tier breakdown')
+  assert.equal(trajectoryRun.mini.text().includes('发版需要验证码'), false, 'tool card starts collapsed')
+  const toolHeadBtn = hostsOf(trajectoryRun).find((n) => n.type === 'button' && String(n.props?.className ?? '') === 'hm-toolHead')
+  await activate(trajectoryRun, toolHeadBtn, 'expand memory_search card')
+  assert.ok(trajectoryRun.mini.text().includes('发版需要验证码'), 'expanding memory_search card reveals hit contents')
+  trajectoryRun.mini.unmount()
+
+  // 3. memory_add custom trajectory card.
+  const addView = trajectoryRun.slotRegistrations.find((e) => e.options.name === 'tool.call.toolview' && e.options.key === 'memory_add')
+  trajectoryRun.mini.mount(trajectoryRun.mini.lib.createElement(addView.component, {
+    toolName: 'memory_add',
+    phase: 'result',
+    block: {
+      kind: 'tool-result',
+      call: { name: 'memory_add', argsRaw: JSON.stringify({ tier: 'personal', content: '偏好结论先行' }) },
+      content: [{ type: 'text', text: JSON.stringify({ added: true, tier: 'personal', id: 'm9' }) }],
+    },
+    translate: t,
+    subscribeLocale: () => () => {},
+    localeSnapshot: () => 'zh',
+  }))
+  await settle()
+  assert.ok(trajectoryRun.mini.text().includes('记入个人记忆'), 'memory_add card names target tier')
+  assert.ok(trajectoryRun.mini.text().includes('偏好结论先行'), 'memory_add card previews saved memory')
+  trajectoryRun.mini.unmount()
+}
+trajectoryRun.mini.unmount()
 
 console.log('panel-smoke: PASS')
 console.log(`  client.js: ${clientPath}`)
@@ -2332,5 +2718,6 @@ console.log(`  injected text: clicking a recall entry posts /injected {at} and s
 console.log(`  purge: typed PURGE gate, /purge {confirm:'PURGE'}, 已清除 N 条并归档, host refusals surfaced`)
 console.log(`  capture switch: 不捕获此项目 posts settings/set with permissions.disabledCaptureProjects`)
 console.log(`  sdk 2.0.17 UX: snapshot list/export/copy/import, upgrade notice/banner, outputTokenHint, OUTPUT_TRUNCATED copy verified`)
+console.log(`  memhub bridge: online broker view, offline banner, hidden local tabs, backend mode switch verified`)
 console.log(`  poll isolation: section re-renders across a tick: ${isolation.sectionDelta}, activity subtree: +${isolation.activityDelta}, section total ${isolation.sectionTotal}`)
 console.log(`  effects: ${withSeed.effectLabels.join(' | ')}`)

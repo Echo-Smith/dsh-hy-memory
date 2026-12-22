@@ -17,7 +17,8 @@ const EMPTY_MEMHUB = Object.freeze({ detected: false, path: '', sizeBytes: 0, st
 
 export const PANEL_ROUTE_DEFS = Object.freeze([
   { name: 'status', request: '{}' },
-  { name: 'list', request: '{ tier, projectKey?, sessionId?, query?, limit?, offset? }' },
+  { name: 'list', request: '{ tier, projectKey?, sessionId?, query?, tag?, limit?, offset? }' },
+  { name: 'add', request: '{ tier?, content }' },
   { name: 'update', request: '{ tier, id, content }' },
   { name: 'history', request: '{ id }' },
   { name: 'stats', request: '{}' },
@@ -114,6 +115,64 @@ function toMillis(value) {
   return n < 1e11 ? n * 1000 : n
 }
 
+/**
+ * Parse CHANGELOG.md into structured recent releases for the About tab.
+ * Keeping the parser driven by CHANGELOG.md means every future release note
+ * appears in the panel automatically with zero duplicate maintenance.
+ */
+export function parseChangelog(markdown, limit = 6) {
+  if (typeof markdown !== 'string' || !markdown.trim()) return []
+  const releases = []
+  let current = null
+  let currentSection = null
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    const versionMatch = /^##\s+v?([^\s(]+)(?:\s*\(([^)]+)\))?/.exec(line)
+    if (versionMatch) {
+      if (current) releases.push(current)
+      if (releases.length >= limit) {
+        current = null
+        break
+      }
+      current = {
+        version: versionMatch[1].trim(),
+        date: versionMatch[2]?.trim() ?? '',
+        summary: '',
+        sections: [],
+      }
+      currentSection = null
+      continue
+    }
+    if (!current || !line) continue
+    const sectionMatch = /^###\s+(.+)$/.exec(line)
+    if (sectionMatch) {
+      currentSection = { title: sectionMatch[1].trim(), items: [] }
+      current.sections.push(currentSection)
+      continue
+    }
+    const bulletMatch = /^[-*]\s+(.+)$/.exec(line)
+    if (bulletMatch) {
+      if (!currentSection) {
+        currentSection = { title: '', items: [] }
+        current.sections.push(currentSection)
+      }
+      const rawItem = bulletMatch[1].trim()
+      const boldLead = /^\*\*([^*]+)\*\*\s*[:：]?\s*(.*)$/.exec(rawItem)
+      if (boldLead) {
+        currentSection.items.push({ lead: boldLead[1].trim(), body: boldLead[2].trim() })
+      } else {
+        currentSection.items.push({ lead: '', body: rawItem.replace(/\*\*([^*]+)\*\*/g, '$1') })
+      }
+      continue
+    }
+    if (!currentSection && !current.summary) {
+      current.summary = line.replace(/\*\*([^*]+)\*\*/g, '$1')
+    }
+  }
+  if (current && releases.length < limit) releases.push(current)
+  return releases
+}
+
 export function createPanelApi(deps) {
   const settings = deps.settings
   const sidecar = deps.sidecar
@@ -129,6 +188,7 @@ export function createPanelApi(deps) {
   const describeDefaultModel = typeof deps.describeDefaultModel === 'function' ? deps.describeDefaultModel : async () => null
   const recoverProjects = typeof deps.recoverProjects === 'function' ? deps.recoverProjects : null
   const readProjectIndex = typeof deps.readProjectIndex === 'function' ? deps.readProjectIndex : () => ({})
+  const getBackendStatus = typeof deps.getBackendStatus === 'function' ? deps.getBackendStatus : null
   const onSettingsChange = deps.onSettingsChange ?? (() => {})
   // Injected so tests never touch the real journal file on disk.
   const recallJournal = deps.recallJournal ?? {
@@ -147,13 +207,29 @@ export function createPanelApi(deps) {
     }
   }
 
+  async function resolveBackend() {
+    if (getBackendStatus) {
+      try {
+        const result = await getBackendStatus()
+        if (result && typeof result === 'object') return result
+      } catch {}
+    }
+    const raw = settings()?.backend?.mode
+    const configured = raw === 'local' || raw === 'memhub' ? raw : 'auto'
+    return { configured, active: configured === 'memhub' ? 'memhub' : 'local', reason: configured === 'memhub' ? 'forced_memhub' : 'standalone', broker: null }
+  }
+
   async function statusPayload() {
     const config = settings()
     const context = contextOfRequest({})
+    const backend = await resolveBackend()
+    const bridgeMode = backend.active === 'memhub'
     let counts = { personal: 0, project: 0, session: 0 }
-    try {
-      counts = await ops.counts(context)
-    } catch {}
+    if (!bridgeMode) {
+      try {
+        counts = await ops.counts(context)
+      } catch {}
+    }
     const status = sidecar.status()
     // A null here used to throw and take the whole status route with it, which
     // blanks the entire panel. Every field below is read defensively instead.
@@ -167,6 +243,7 @@ export function createPanelApi(deps) {
     const sessionTitle = context.sessionTitle ?? ''
     return {
       enabled: config.enabled !== false,
+      backend,
       sidecar: {
         state: status.state,
         port: status.port,
@@ -200,7 +277,7 @@ export function createPanelApi(deps) {
       counts,
       // SDK-native aggregation: instant and consistent with the engine's own
       // view, where the per-tier counters below scan rows by tier.
-      engineStats: await (async () => {
+      engineStats: bridgeMode ? null : await (async () => {
         const client = sidecar?.client
         if (!client || typeof client.bridgeStatsOverview !== 'function') return null
         try {
@@ -211,7 +288,7 @@ export function createPanelApi(deps) {
         }
       })(),
       // Live engine load; a failure here must not break the whole status read.
-      engineMetrics: await (async () => {
+      engineMetrics: bridgeMode ? null : await (async () => {
         const client = sidecar?.client
         if (!client || typeof client.bridgeMetrics !== 'function') return null
         try {
@@ -222,7 +299,14 @@ export function createPanelApi(deps) {
       })(),
       scene: state?.data?.lastScene ?? 'chat',
       mode: config.mode ?? 'pro',
-      embedding: { mode: embedding.mode ?? 'local', ready: embeddingReady },
+      embedding: {
+        mode: embedding.mode === 'remote' ? 'remote' : 'local',
+        ready: embeddingReady,
+        baseURL: typeof embedding.baseURL === 'string' ? embedding.baseURL : '',
+        model: typeof embedding.model === 'string' ? embedding.model : '',
+        dims: Number(embedding.dims) > 0 ? Math.trunc(Number(embedding.dims)) : (embedding.mode === 'remote' ? 1536 : 384),
+        hasApiKey: Boolean(typeof embedding.apiKey === 'string' && embedding.apiKey.trim()),
+      },
       project,
       session: { id: context.sessionId ?? '', title: sessionTitle },
       memhub: detectMemHubStatus(),
@@ -241,7 +325,16 @@ export function createPanelApi(deps) {
       })(),
       package: (() => {
         const pkg = readPackage() ?? {}
-        return { name: String(pkg.name ?? ''), version: String(pkg.version ?? ''), repoUrl: String(pkg.repository?.url ?? '') }
+        const repoUrl = String(pkg.repository?.url ?? '')
+        const webRepo = repoUrl.replace(/\.git$/, '')
+        return {
+          name: String(pkg.name ?? ''),
+          version: String(pkg.version ?? ''),
+          repoUrl,
+          homepage: String(pkg.homepage ?? (webRepo ? `${webRepo}#readme` : '')),
+          issuesUrl: String(pkg.bugs?.url ?? (webRepo ? `${webRepo}/issues` : '')),
+          changelog: readChangelog(),
+        }
       })(),
       // Which model last did memory work through the session's own route.
       lastPromotionModel: state?.data?.lastPromotionModel ?? null,
@@ -396,10 +489,14 @@ export function createPanelApi(deps) {
     try {
       let latest = ''
       let url = ''
+      let notes = ''
+      let publishedAt = ''
       const release = await getJson(`${api}/releases/latest`)
       if (release && typeof release.tag_name === 'string') {
         latest = release.tag_name
         url = typeof release.html_url === 'string' ? release.html_url : ''
+        notes = typeof release.body === 'string' ? release.body.trim().slice(0, 4000) : ''
+        publishedAt = typeof release.published_at === 'string' ? release.published_at : ''
       } else {
         const tags = await getJson(`${api}/tags?per_page=1`)
         if (Array.isArray(tags) && tags.length > 0) {
@@ -410,7 +507,7 @@ export function createPanelApi(deps) {
       const clean = (value) => String(value).replace(/^v/i, '')
       const behind = latest !== '' && compareVersions(clean(latest), clean(current)) > 0
       const tarball = `https://github.com/${owner}/${repo}/releases/download/${latest}/${String(pkg?.name ?? 'dsh-hy-memory')}-${clean(latest)}.tgz`
-      return { current, latest: clean(latest), behind, url, tarball, checkedAt: Date.now() }
+      return { current, latest: clean(latest), behind, url, tarball, notes, publishedAt, checkedAt: Date.now() }
     } catch (error) {
       return { current, latest: '', behind: false, url: `https://github.com/${owner}/${repo}`, checkedAt: Date.now(), error: String(error?.message ?? error) }
     }
@@ -441,6 +538,18 @@ export function createPanelApi(deps) {
     } catch {
       return null
     }
+  }
+
+  let cachedChangelog = null
+  function readChangelog() {
+    if (cachedChangelog !== null) return cachedChangelog
+    try {
+      const raw = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8')
+      cachedChangelog = parseChangelog(raw, 6)
+    } catch {
+      cachedChangelog = []
+    }
+    return cachedChangelog
   }
 
   async function defaultFetchJson(url) {
@@ -516,11 +625,21 @@ export function createPanelApi(deps) {
         const page = await ops.list({
           tier,
           query: body.query,
+          tag: typeof body.tag === 'string' ? body.tag : '',
           limit: body.limit,
           offset: body.offset,
           ...contextOfRequest(body),
         })
         return jsonResponse(page)
+      }
+      case 'add': {
+        const tier = typeof body.tier === 'string' && body.tier ? body.tier : 'personal'
+        const result = await ops.add({
+          tier,
+          content: body.content,
+          ...contextOfRequest(body),
+        })
+        return jsonResponse(result)
       }
       case 'update': {
         const result = await ops.update({ id: body.id, content: body.content })
@@ -555,7 +674,10 @@ export function createPanelApi(deps) {
       case 'activity':
         return jsonResponse(activity.list({ since: Number(body.since) || 0 }))
       case 'start': {
-        await ops.start()
+        const backend = await resolveBackend()
+        if (backend.active !== 'memhub') {
+          await ops.start()
+        }
         return jsonResponse(await statusPayload())
       }
       case 'forget':
@@ -568,10 +690,36 @@ export function createPanelApi(deps) {
       case 'purge':
         return jsonResponse(await ops.purge({ confirm: body?.confirm }))
       case 'injected': {
-        const at = Number(body?.at)
-        const entry = recallJournal.read(200).find((candidate) => candidate.at === at)
+        const log = recallJournal.read(200)
+        const hasAt = body?.at !== undefined && body?.at !== null && body?.at !== ''
+        let entry = null
+        if (hasAt) {
+          const at = Number(body.at)
+          entry = log.find((candidate) => candidate.at === at) ?? null
+        } else {
+          const targetSession = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
+          if (targetSession !== '') {
+            for (let i = log.length - 1; i >= 0; i -= 1) {
+              if (log[i]?.sessionId === targetSession) { entry = log[i]; break }
+            }
+          }
+          if (entry === null && log.length > 0) entry = log[log.length - 1]
+        }
         if (!entry) return jsonResponse({ found: false })
-        return jsonResponse({ found: true, at: entry.at, query: entry.query, source: entry.source, text: entry.text ?? '' })
+        const usage = recallJournal.usage()
+        const usageMatches = usage && Number(usage.at) === Number(entry.at) ? usage : null
+        return jsonResponse({
+          found: true,
+          at: entry.at,
+          sessionId: entry.sessionId ?? '',
+          projectKey: entry.projectKey ?? '',
+          query: entry.query,
+          source: entry.source,
+          tokens: entry.tokens ?? Math.ceil((String(entry.text ?? '').length) / 2.2),
+          text: entry.text ?? '',
+          items: Array.isArray(entry.items) ? entry.items : [],
+          usage: usageMatches,
+        })
       }
       case 'explain': {
         const id = String(body?.id ?? '')

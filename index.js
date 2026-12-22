@@ -10,7 +10,8 @@ import { mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/p
 import { dirname, join } from 'node:path'
 import { ActivityLog } from './src/activity.js'
 import { createCapture } from './src/capture.js'
-import { createMemHub } from './src/memhub.js'
+import { createMemHub, detectPairing } from './src/memhub.js'
+import { createMemHubBrokerClient, resolveBackendMode } from './src/memhub-broker.js'
 import { registerPanelApi, PANEL_ROUTE_PATHS } from './src/panel-api.js'
 import { createRecall } from './src/recall.js'
 import { scoreRecallUsage } from './src/recall-usage.js'
@@ -242,10 +243,40 @@ function createRuntime(ctx, config) {
   let recall = null
   let capture = null
   let ops = null
+  let toolDefinitions = []
+  let toolDisposers = []
+  const brokerClient = createMemHubBrokerClient()
 
   const settingsNow = () => settings
 
+  function activeBackend() {
+    return resolveBackendMode(settings, detectPairing())
+  }
+
+  function isBridgeMode() {
+    return activeBackend().active === 'memhub'
+  }
+
+  function syncTools() {
+    if (isBridgeMode()) {
+      for (const dispose of toolDisposers) {
+        try { dispose() } catch {}
+      }
+      toolDisposers = []
+      return
+    }
+    if (toolDisposers.length > 0 || toolDefinitions.length === 0) return
+    for (const definition of toolDefinitions) {
+      try {
+        toolDisposers.push(ctx.tools.register(definition))
+      } catch (error) {
+        log(`tool registration failed for ${definition?.name}`, error)
+      }
+    }
+  }
+
   function getClient() {
+    if (isBridgeMode()) return null
     if (!sidecar) return null
     const status = sidecar.status()
     if (status.state === 'ready' && status.port) return sidecar.client
@@ -491,7 +522,7 @@ function createRuntime(ctx, config) {
   }
 
   function maybeAutoStart() {
-    if (stopped || !sidecar) return
+    if (stopped || !sidecar || isBridgeMode()) return
     if (!sidecar.status().venvReady) return
     if (Date.now() - startAttemptedAt < AUTO_START_RETRY_MS) return
     startAttemptedAt = Date.now()
@@ -502,7 +533,7 @@ function createRuntime(ctx, config) {
   }
 
   async function ensureClient() {
-    if (!sidecar) return null
+    if (isBridgeMode() || !sidecar) return null
     const client = sidecar.client
     if (client && sidecar.status().state === 'ready') return client
     await ensureRoute()
@@ -611,9 +642,25 @@ function createRuntime(ctx, config) {
 
   async function applySettingsPatchNow(patch) {
     const previous = settings
+    const prevBackend = activeBackend().active
     settings = mergeSettings(previous, patch)
     await saveSettings(settings)
+    const nextBackend = activeBackend().active
     activity.record({ kind: 'sidecar', summary: 'settings updated', ok: true })
+    if (prevBackend !== nextBackend) {
+      syncTools()
+      if (nextBackend === 'memhub') {
+        try { sidecar?.stop() } catch {}
+        activity.record({ kind: 'sidecar', summary: 'switched to MemHub bridge mode', ok: true })
+        return settings
+      }
+      activity.record({ kind: 'sidecar', summary: 'switched to standalone local mode', ok: true })
+      void ensureRoute()
+      if (ops) void capture?.drain()
+      maybeAutoStart()
+      return settings
+    }
+    if (nextBackend === 'memhub') return settings
     void ensureRoute()
     // Only a real change restarts the sidecar: saving an unchanged form must not
     // interrupt writes (the user asked to verify that a save takes effect, not
@@ -727,16 +774,36 @@ function createRuntime(ctx, config) {
     })
   }
 
+  function extractAssistantText(event) {
+    if (event?.type !== 'assistant/message') return ''
+    const content = event?.data?.message?.content ?? event?.data?.content
+    if (typeof content === 'string') return content.trim()
+    if (!Array.isArray(content)) return ''
+    return content
+      .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
+      .map((block) => block.text)
+      .join('\n')
+      .trim()
+  }
+
   function sessionEvent(session, event) {
     try {
       trackSession(session, event)
     } catch (error) {
       log('session tracking failed', error)
     }
+    if (isBridgeMode()) {
+      const replyText = extractAssistantText(event)
+      if (replyText) {
+        try { recordRecallUsage(replyText) } catch {}
+      }
+      return
+    }
     if (capture) capture.handleSessionEvent(session, event)
   }
 
   function sessionDisposed(session) {
+    if (isBridgeMode()) return
     try {
       if (capture) capture.handleSessionDisposed(session)
     } catch (error) {
@@ -825,7 +892,17 @@ function createRuntime(ctx, config) {
         settings: settingsNow,
         activity,
         getClient,
+        isBridgeMode,
+        brokerRecall: ({ query, context, config, signal, timeoutMs }) => brokerClient.recall({
+          query,
+          workspacePath: context?.projectPath ?? '',
+          limit: Math.max(1, Number(config?.recall?.maxItems) || 5),
+          characterBudget: Math.max(200, Number(config?.recall?.maxChars) || 1600),
+          timeoutMs,
+          signal,
+        }),
         warmClient: async () => {
+          if (isBridgeMode()) return null
           await sidecar.ensureStarted()
           return sidecar.client
         },
@@ -845,6 +922,8 @@ function createRuntime(ctx, config) {
           if (Array.isArray(info?.entries) && info.entries.length > 0) {
             appendRecall({
               at: Date.now(),
+              sessionId: info.sessionId || '',
+              projectKey: info.projectKey || '',
               query: info.query,
               text: info.text,
               source: info.source,
@@ -895,6 +974,13 @@ function createRuntime(ctx, config) {
       registerPanelApi(ctx, {
         settings: settingsNow,
         sidecar,
+        getBackendStatus: async () => {
+          const mode = activeBackend()
+          const broker = mode.active === 'memhub' || detectPairing().paired
+            ? await brokerClient.checkHealth({ timeoutMs: 800 }).catch(() => null)
+            : null
+          return { ...mode, broker }
+        },
         contextUsage: () => memoryContext,
         queueDepth: () => capture?.queueDepth?.() ?? 0,
         // Which models the live sessions are on, for display.
@@ -935,32 +1021,26 @@ function createRuntime(ctx, config) {
         },
       })
 
-      const definitions = createTools({ settings: settingsNow, state, activity, getClient, ensureClient, contextOf, log })
+      toolDefinitions = createTools({ settings: settingsNow, state, activity, getClient, ensureClient, contextOf, log })
       ctx.effect(() => {
-        const disposers = []
-        for (const definition of definitions) {
-          try {
-            disposers.push(ctx.tools.register(definition))
-          } catch (error) {
-            log(`tool registration failed for ${definition?.name}`, error)
-          }
-        }
+        syncTools()
         return () => {
-          for (const dispose of disposers) {
+          for (const dispose of toolDisposers) {
             try {
               dispose()
             } catch {}
           }
+          toolDisposers = []
         }
       }, 'hy-memory: tools')
 
       const timer = setInterval(() => {
-        void ensureRoute()
+        if (!isBridgeMode()) void ensureRoute()
       }, ROUTE_REFRESH_MS)
       timer.unref?.()
       ctx.effect(() => () => clearInterval(timer), 'hy-memory: route refresh')
 
-      if (ops) void capture.drain()
+      if (ops && !isBridgeMode()) void capture.drain()
       maybeAutoStart()
     } catch (error) {
       log('hy-memory failed to start', error)

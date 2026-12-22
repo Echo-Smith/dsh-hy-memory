@@ -63,7 +63,7 @@ test('pre-step recall searches all tiers and injects one sourced message', async
   assert.equal(injected.source.kind, 'hy-memory')
   assert.match(injected.content[0].text, /prefers tabs/)
   assert.equal(decision.messages.length, 1, 'the source decision is not mutated')
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 2, 'default chat recall merges project and session into one project-agent query')
   assert.ok(calls.some((call) => Array.isArray(call.user_ids) && call.user_ids[0] === 'dsh' && call.agent_ids[0] === 'personal' && call.scene === 'chat'))
   assert.ok(calls.some((call) => Array.isArray(call.agent_ids) && call.agent_ids[0] === projectAgentId(KEY) && call.scene === 'chat' && !call.session_ids))
   assert.ok(calls.every((call) => Array.isArray(call.user_ids) && call.user_ids.length > 0), 'every recall search carries user_ids')
@@ -77,7 +77,7 @@ test('recall runs at most once per turn and never after a rejection', async () =
   const payload = { agent: { session: SESSION }, messages: decision.messages, turn: 4, step: 1 }
   await recall.handlePreStep(payload, async () => decision)
   await recall.handlePreStep(payload, async () => decision)
-  assert.equal(calls.length, 3, 'the second step of the same turn must not search again')
+  assert.equal(calls.length, 2, 'the second step of the same turn must not search again')
 
   const rejected = { kind: 'reject', messages: [] }
   const after = await recall.handlePreStep({ ...payload, turn: 5 }, async () => rejected)
