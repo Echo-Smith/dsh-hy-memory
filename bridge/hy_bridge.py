@@ -132,6 +132,10 @@ def install_bridge_routes() -> None:
                     result = _profile_upsert(client, body)
                 elif path == "/bridge/v1/schema":
                     result = {"fields": dict(client._config.basic_profile.effective_fields())}
+                elif path == "/bridge/v1/export_memories":
+                    result = _export_memories(client, body)
+                elif path == "/bridge/v1/import_memories":
+                    result = _import_memories(client, body)
                 else:
                     return sdk_server._json_response(self, 404, {"error": "not_found", "path": path})
                 return sdk_server._json_response(self, 200, result)
@@ -270,10 +274,13 @@ def install_bridge_routes() -> None:
         api_key = os.getenv("MEMORY_LLM_API_KEY") or "not-needed"
         model = os.getenv("MEMORY_LLM_MODEL") or "gpt-4.1-mini"
         client = openai.OpenAI(api_key=api_key, base_url=base_url, timeout=90.0)
+        token_param = os.getenv("MEMORY_LLM_OUTPUT_TOKEN_PARAMETER", "max_tokens").strip()
+        if token_param not in ("max_tokens", "max_completion_tokens"):
+            token_param = "max_tokens"
         kwargs = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": int(body.get("maxTokens") or 600),
+            token_param: int(body.get("maxTokens") or 600),
         }
         lowered = model.lower()
         if any(name in lowered for name in ("deepseek", "kimi", "qwen", "hunyuan")):
@@ -473,6 +480,27 @@ def install_bridge_routes() -> None:
             except Exception as error:  # try the next namespace hint
                 last = error
         raise last if last else RuntimeError("delete failed")
+
+    def _export_memories(client, body):
+        """Lossless user memory export with original ids and vectors (SDK >= 2.0.16)."""
+        user_id = str(body.get("user_id") or "dsh").strip() or "dsh"
+        kwargs = {
+            "include_embeddings": body.get("include_embeddings", True) is not False,
+        }
+        if isinstance(body.get("layers"), list) and body["layers"]:
+            kwargs["layers"] = [str(layer) for layer in body["layers"]]
+        if body.get("limit"):
+            kwargs["limit"] = int(body["limit"])
+        return client.export_user_memories(user_id, **kwargs)
+
+    def _import_memories(client, body):
+        """Lossless user memory import preserving ids and vectors (SDK >= 2.0.16)."""
+        user_id = str(body.get("user_id") or "dsh").strip() or "dsh"
+        nodes = body.get("nodes")
+        if not isinstance(nodes, list):
+            raise ValueError("nodes must be a list")
+        require_empty = body.get("require_empty", True) is not False
+        return client.import_user_memories(user_id, nodes, require_empty=require_empty)
 
 
 # Fields for a developer's profile, replacing the generic name/age/city set the

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { access, appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { constants as fsConstants } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,8 +12,11 @@ import { MemoryClient } from './client.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const BRIDGE = join(HERE, '..', 'bridge', 'hy_bridge.py')
-const SDK_PACKAGE = process.env.HY_MEMORY_SDK_PACKAGE || 'hy-memory'
-const SDK_VERSION = process.env.HY_MEMORY_SDK_VERSION || '2.0.13'
+export const SDK_PACKAGE = process.env.HY_MEMORY_SDK_PACKAGE || 'hy-memory'
+export const SDK_VERSION = process.env.HY_MEMORY_SDK_VERSION || '2.0.17'
+// chromadb 1.5.9 declares `tokenizers>=0.13.2` without an upper bound, while
+// tokenizers 1.0.0 removed `Tokenizer.enable_truncation` used by ONNXMiniLM_L6_V2.
+export const SDK_COMPAT_CONSTRAINTS = Object.freeze(['tokenizers<1'])
 const IS_WINDOWS = process.platform === 'win32'
 
 /** Internal signal: a start attempt could not run yet and should be retried. */
@@ -34,6 +37,8 @@ export class Sidecar {
   #idleTimer = null
   #restarts = 0
   #logTail = []
+  #sdkVersion = ''
+  #upgradeError = ''
 
   constructor({ settings, getRoute, emit = () => {} }) {
     this.#settings = settings
@@ -56,6 +61,9 @@ export class Sidecar {
       restarts: this.#restarts,
       logTail: this.#logTail.slice(-40),
       venvReady: existsSync(venvPython()),
+      sdkVersion: this.#sdkVersion || readVenvMetaSync()?.sdkVersion || '',
+      targetSdkVersion: SDK_VERSION,
+      upgradeError: this.#upgradeError,
     }
   }
 
@@ -74,18 +82,30 @@ export class Sidecar {
 
   async ensureVenv() {
     const python = venvPython()
-    if (existsSync(python)) return python
+    const log = (text) => this.#log(`${text}\n`)
+    if (existsSync(python)) {
+      const result = await ensureVenvSdk({
+        python,
+        targetVersion: SDK_VERSION,
+        packageName: SDK_PACKAGE,
+        onUpgrading: () => this.#set('installing'),
+        onIdle: () => this.#set('idle'),
+        log,
+      })
+      this.#sdkVersion = result.sdkVersion
+      this.#upgradeError = result.upgradeError
+      return python
+    }
     this.#set('installing')
     await mkdir(integrationDir(), { recursive: true })
     const uv = await findUv()
-    const log = (text) => this.#log(`${text}\n`)
     if (uv) {
       // uv pins 3.12 on purpose: it can fetch that interpreter itself, so uv
       // users get a known-good version instead of whatever happens to be on the
       // machine. The fallback below accepts any 3.11+, which is what the README
       // documents.
       await run(uv, ['venv', '--python', '3.12', venvDir()], log)
-      await run(uv, ['pip', 'install', '--python', python, `${SDK_PACKAGE}==${SDK_VERSION}`], log)
+      await run(uv, ['pip', 'install', '--python', python, `${SDK_PACKAGE}==${SDK_VERSION}`, ...SDK_COMPAT_CONSTRAINTS], log)
     } else {
       const fallback = await findSystemPython()
       if (!fallback) {
@@ -96,11 +116,13 @@ export class Sidecar {
       }
       await run(fallback, ['-m', 'venv', venvDir()], log)
       await run(python, ['-m', 'pip', 'install', '--upgrade', 'pip'], log)
-      await run(python, ['-m', 'pip', 'install', `${SDK_PACKAGE}==${SDK_VERSION}`], log)
+      await run(python, ['-m', 'pip', 'install', `${SDK_PACKAGE}==${SDK_VERSION}`, ...SDK_COMPAT_CONSTRAINTS], log)
     }
     // A marker of its own: writing this into state.json used to erase the plugin's
     // projects, capture cursors and promotions whenever the venv was rebuilt.
     await writeFile(join(integrationDir(), 'venv.json'), JSON.stringify({ sdkVersion: SDK_VERSION, installedAt: new Date().toISOString() }, null, 2))
+    this.#sdkVersion = SDK_VERSION
+    this.#upgradeError = ''
     this.#set('idle')
     return python
   }
@@ -165,6 +187,7 @@ export class Sidecar {
         MEMORY_MODE: mode,
         MEMORY_DATA_DIR: dataDir(),
         MEMORY_LOG_LEVEL: 'WARNING',
+        MEMORY_LOG_STREAM: 'stderr',
         MEMORY_EMBEDDER_TIMEOUT: '30',
         // Gateway models default to a thinking channel; the SDK's reconcile prompt
         // expects plain JSON and gets an empty string when thinking is on.
@@ -274,6 +297,111 @@ export class Sidecar {
 
 export function venvPython() {
   return IS_WINDOWS ? join(venvDir(), 'Scripts', 'python.exe') : join(venvDir(), 'bin', 'python')
+}
+
+export function venvMetaPath() {
+  return join(integrationDir(), 'venv.json')
+}
+
+function readVenvMetaSync() {
+  try {
+    return JSON.parse(readFileSync(venvMetaPath(), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+export async function readVenvMeta() {
+  try {
+    return JSON.parse(await readFile(venvMetaPath(), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+async function probeInstalledSdkVersion(python) {
+  try {
+    const out = await runCapture(python, ['-c', 'import hy_memory; print(getattr(hy_memory, "__version__", ""))'])
+    return out.trim()
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Keep an existing venv in step with SDK_VERSION.
+ *
+ * Existing installs used to stay pinned on whatever version created the venv
+ * because ensureVenv() returned as soon as the interpreter existed. Now we
+ * compare venv.json (and fall back to probing hy_memory.__version__) and
+ * upgrade in place when behind. If the upgrade fails (for instance offline)
+ * and the existing venv still imports hy_memory, log the warning and fall back
+ * to the installed version so the engine stays usable.
+ */
+export async function ensureVenvSdk({
+  python = venvPython(),
+  targetVersion = SDK_VERSION,
+  packageName = SDK_PACKAGE,
+  skipUpgrade = process.env.HY_MEMORY_SKIP_SDK_UPGRADE === '1',
+  metaPath = venvMetaPath(),
+  probeVersion = probeInstalledSdkVersion,
+  findUvFn = findUv,
+  runFn = run,
+  onUpgrading = () => {},
+  onIdle = () => {},
+  log = () => {},
+} = {}) {
+  let meta = null
+  try {
+    meta = JSON.parse(await readFile(metaPath, 'utf8'))
+  } catch {}
+  let installed = typeof meta?.sdkVersion === 'string' ? meta.sdkVersion.trim() : ''
+  if (!installed) {
+    installed = await probeVersion(python)
+    if (installed && installed === targetVersion) {
+      await mkdir(dirname(metaPath), { recursive: true }).catch(() => {})
+      await writeFile(metaPath, JSON.stringify({ sdkVersion: installed, installedAt: new Date().toISOString() }, null, 2)).catch(() => {})
+    }
+  }
+  if (installed === targetVersion) {
+    return { sdkVersion: installed, upgraded: false, upgradeError: '' }
+  }
+  if (skipUpgrade && installed) {
+    return { sdkVersion: installed, upgraded: false, upgradeError: '' }
+  }
+
+  onUpgrading()
+  log(`[sidecar] upgrading ${packageName} from ${installed || 'unknown'} to ${targetVersion}`)
+  try {
+    const uv = await findUvFn()
+    if (uv) {
+      await runFn(uv, ['pip', 'install', '--python', python, `${packageName}==${targetVersion}`, ...SDK_COMPAT_CONSTRAINTS], log)
+    } else {
+      await runFn(python, ['-m', 'pip', 'install', `${packageName}==${targetVersion}`, ...SDK_COMPAT_CONSTRAINTS], log)
+    }
+    const verified = (await probeVersion(python)) || targetVersion
+    await mkdir(dirname(metaPath), { recursive: true }).catch(() => {})
+    await writeFile(
+      metaPath,
+      JSON.stringify({
+        sdkVersion: verified,
+        previousSdkVersion: installed || undefined,
+        installedAt: meta?.installedAt || new Date().toISOString(),
+        upgradedAt: new Date().toISOString(),
+      }, null, 2),
+    )
+    onIdle()
+    return { sdkVersion: verified, upgraded: true, upgradeError: '' }
+  } catch (error) {
+    const message = String(error?.message ?? error)
+    const fallback = installed || (await probeVersion(python))
+    if (fallback) {
+      log(`[sidecar] SDK upgrade to ${targetVersion} failed (${message}); continuing with ${fallback}`)
+      onIdle()
+      return { sdkVersion: fallback, upgraded: false, upgradeError: message }
+    }
+    throw error
+  }
 }
 
 async function findUv() {

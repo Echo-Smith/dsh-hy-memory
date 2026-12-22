@@ -52,6 +52,10 @@ export const PANEL_ROUTE_DEFS = Object.freeze([
   // Installing is separate from checking: it writes to the profile, and it is
   // deliberately the only way this plugin runs a package manager.
   { name: 'update/install', request: '{ version, url }' },
+  // SDK-native lossless backup/restore preserving node ids, layers and vectors (hy-memory >= 2.0.16).
+  { name: 'snapshot/list', request: '{}' },
+  { name: 'snapshot/export', request: '{ includeEmbeddings? }' },
+  { name: 'snapshot/import', request: '{ path, requireEmpty? }' },
 ])
 
 export const PANEL_ROUTE_PATHS = Object.freeze(PANEL_ROUTE_DEFS.map((def) => `${PANEL_PREFIX}/${def.name}`))
@@ -170,6 +174,9 @@ export function createPanelApi(deps) {
         startedAt: status.startedAt,
         lastError: status.lastError,
         venvReady: status.venvReady,
+        sdkVersion: status.sdkVersion ?? '',
+        targetSdkVersion: status.targetSdkVersion ?? '',
+        upgradeError: status.upgradeError ?? '',
       },
       model: {
         ready: model.ready === true,
@@ -177,6 +184,7 @@ export function createPanelApi(deps) {
         model: model.model ?? '',
         source: model.source ?? 'dsh',
         maxTokens: Number((config.llm ?? {}).maxTokens) || 4096,
+        outputTokenParameter: (config.llm ?? {}).outputTokenParameter === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens',
         timeoutMs: Number((config.llm ?? {}).timeoutMs) || 180000,
         disableReasoning: (config.llm ?? {}).disableReasoning !== false,
         options: await listModelOptions(),
@@ -712,6 +720,179 @@ export function createPanelApi(deps) {
         return jsonResponse(await requireMemHub().importFile({ path: body.path }))
       case 'memhub/pull':
         return jsonResponse(await requireMemHub().pull())
+      case 'snapshot/list': {
+        const { readdir, readFile, stat } = await import('node:fs/promises')
+        const { join } = await import('node:path')
+        const { integrationDir } = await import('./paths.js')
+        const dir = typeof deps.snapshotDir === 'string' && deps.snapshotDir
+          ? deps.snapshotDir
+          : join(integrationDir(), 'snapshots')
+        let names = []
+        try {
+          names = (await readdir(dir)).filter((file) => file.endsWith('.json'))
+        } catch {
+          return jsonResponse({ dir, items: [] })
+        }
+        const entries = []
+        for (const file of names) {
+          const full = join(dir, file)
+          try {
+            const info = await stat(full)
+            if (!info.isFile()) continue
+            const raw = JSON.parse(await readFile(full, 'utf8'))
+            if (!raw || typeof raw !== 'object' || !Array.isArray(raw.nodes)) continue
+            const exportedAt = typeof raw.exportedAt === 'string' && raw.exportedAt
+              ? raw.exportedAt
+              : new Date(info.mtimeMs).toISOString()
+            entries.push({
+              name: file,
+              path: full,
+              exportedAt,
+              mtimeMs: Math.round(info.mtimeMs),
+              bytes: info.size,
+              count: Number.isFinite(Number(raw.count)) ? Number(raw.count) : raw.nodes.length,
+              userId: typeof raw.userId === 'string' ? raw.userId : '',
+              sdkVersion: typeof raw.sdkVersion === 'string' ? raw.sdkVersion : '',
+              embeddingDims: raw.embeddingDims ?? null,
+              includeEmbeddings: raw.includeEmbeddings !== false,
+              byLayer: raw.byLayer && typeof raw.byLayer === 'object' ? raw.byLayer : {},
+            })
+          } catch {
+            // Skip unreadable or non-snapshot JSON files.
+          }
+        }
+        entries.sort((a, b) => (Date.parse(b.exportedAt) || b.mtimeMs) - (Date.parse(a.exportedAt) || a.mtimeMs))
+        return jsonResponse({ dir, items: entries.slice(0, 20) })
+      }
+      case 'snapshot/export': {
+        const client = sidecar?.client
+        if (!client || typeof client.bridgeExportMemories !== 'function') {
+          throw new MemoryUnavailableError('snapshot export needs a running sidecar')
+        }
+        const user = resolveUser(settings)
+        const includeEmbeddings = body?.includeEmbeddings !== false
+        const exported = await client.bridgeExportMemories({
+          user_id: user,
+          include_embeddings: includeEmbeddings,
+        })
+        if (!exported || exported.success === false) {
+          throw new MemHubError('snapshot_export_failed', String(exported?.error_message || 'snapshot export failed'), 500)
+        }
+        const { mkdir, rename, writeFile } = await import('node:fs/promises')
+        const { join } = await import('node:path')
+        const { integrationDir } = await import('./paths.js')
+        const dir = typeof deps.snapshotDir === 'string' && deps.snapshotDir
+          ? deps.snapshotDir
+          : join(integrationDir(), 'snapshots')
+        await mkdir(dir, { recursive: true })
+        const exportedAt = new Date().toISOString()
+        const stamp = exportedAt.replace(/[:.]/g, '-')
+        const target = join(dir, `hy-memory-snapshot-${stamp}.json`)
+        const payload = {
+          schema: 'hy-memory-snapshot-v1',
+          sdkVersion: sidecar.status?.()?.sdkVersion ?? '',
+          exportedAt,
+          userId: user,
+          embeddingDims: exported.embedding_dims ?? null,
+          includeEmbeddings,
+          count: Array.isArray(exported.nodes) ? exported.nodes.length : Number(exported.count ?? 0),
+          byLayer: exported.by_layer ?? {},
+          nodes: Array.isArray(exported.nodes) ? exported.nodes : [],
+        }
+        const bodyText = `${JSON.stringify(payload, null, 2)}\n`
+        const temp = `${target}.${process.pid}.tmp`
+        await writeFile(temp, bodyText, 'utf8')
+        await rename(temp, target)
+        const bytes = Buffer.byteLength(bodyText, 'utf8')
+        activity?.record({
+          kind: 'memhub',
+          summary: `exported lossless snapshot (${payload.count} memories)`,
+          detail: target,
+          ok: true,
+        })
+        return jsonResponse({
+          path: target,
+          count: payload.count,
+          byLayer: payload.byLayer,
+          embeddingDims: payload.embeddingDims,
+          includeEmbeddings,
+          bytes,
+          exportedAt,
+        })
+      }
+      case 'snapshot/import': {
+        const rawPath = typeof body?.path === 'string' ? body.path.trim() : ''
+        if (!rawPath) {
+          throw new MemHubError('snapshot_path_required', 'snapshot file path is required', 400)
+        }
+        const client = sidecar?.client
+        if (!client || typeof client.bridgeImportMemories !== 'function') {
+          throw new MemoryUnavailableError('snapshot import needs a running sidecar')
+        }
+        const { readFile } = await import('node:fs/promises')
+        const { homedir } = await import('node:os')
+        const { join } = await import('node:path')
+        const resolved = rawPath.startsWith('~/') ? join(homedir(), rawPath.slice(2)) : rawPath
+        let text
+        try {
+          text = await readFile(resolved, 'utf8')
+        } catch (error) {
+          if (error?.code === 'ENOENT') {
+            throw new MemHubError('snapshot_missing', `snapshot file not found: ${resolved}`, 404)
+          }
+          throw new MemHubError('snapshot_unreadable', String(error?.message ?? error), 400)
+        }
+        let parsed
+        try {
+          parsed = JSON.parse(text)
+        } catch {
+          throw new MemHubError('snapshot_invalid', 'snapshot file is not valid JSON', 400)
+        }
+        if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.nodes)) {
+          throw new MemHubError('snapshot_invalid', 'snapshot file must contain a nodes array', 400)
+        }
+        const user = resolveUser(settings)
+        if (typeof parsed.userId === 'string' && parsed.userId.trim() && parsed.userId.trim() !== user) {
+          throw new MemHubError(
+            'snapshot_user_mismatch',
+            `snapshot belongs to user "${parsed.userId}", current user is "${user}"`,
+            409,
+          )
+        }
+        const requireEmpty = body?.requireEmpty !== false
+        const result = await client.bridgeImportMemories({
+          user_id: user,
+          nodes: parsed.nodes,
+          require_empty: requireEmpty,
+        })
+        if (!result || result.success === false) {
+          const msg = String(result?.error_message || 'snapshot import failed')
+          if (/already has memories|empty user/i.test(msg)) {
+            throw new MemHubError('snapshot_target_not_empty', msg, 409)
+          }
+          if (/embedding width|does not match/i.test(msg)) {
+            throw new MemHubError('embedding_mismatch', msg, 409)
+          }
+          if (/belongs to another user_id/i.test(msg)) {
+            throw new MemHubError('snapshot_user_mismatch', msg, 409)
+          }
+          throw new MemHubError('snapshot_import_failed', msg, 400)
+        }
+        const imported = Number(result.imported_count ?? 0)
+        const reEmbedded = Number(result.re_embedded ?? 0)
+        activity?.record({
+          kind: 'memhub',
+          summary: `restored lossless snapshot (${imported} memories)`,
+          detail: `${resolved}${reEmbedded > 0 ? ` · re-embedded ${reEmbedded}` : ''}`,
+          ok: true,
+        })
+        return jsonResponse({
+          path: resolved,
+          imported,
+          reEmbedded,
+          byLayer: result.by_layer ?? {},
+        })
+      }
       default:
         return errorResponse('not_found', `unknown hy-memory route ${name}`, 404)
     }

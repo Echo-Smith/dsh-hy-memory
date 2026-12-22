@@ -177,6 +177,16 @@ export class MemoryClient {
     return this.#request('POST', '/bridge/v1/delete', payload, options)
   }
 
+  /** Lossless export with original ids, layers and vectors (hy-memory >= 2.0.16). */
+  bridgeExportMemories(payload, options) {
+    return this.#request('POST', '/bridge/v1/export_memories', payload, options)
+  }
+
+  /** Lossless import restoring original ids, layers and vectors (hy-memory >= 2.0.16). */
+  bridgeImportMemories(payload, options) {
+    return this.#request('POST', '/bridge/v1/import_memories', payload, options)
+  }
+
   deleteAll(payload, options) {
     return this.#request('POST', '/api/v1/delete_all', payload, options)
   }

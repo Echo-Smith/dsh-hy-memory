@@ -36,6 +36,10 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# hy-memory >= 2.0.15 honours MEMORY_LOG_STREAM=stderr natively, keeping stdout
+# reserved for the JSON array alongside redirect_stdout below.
+os.environ.setdefault("MEMORY_LOG_STREAM", "stderr")
+
 EXIT_CODES = {
     "embedding_mismatch": 2,
     "memhub_locked": 3,

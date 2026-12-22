@@ -587,10 +587,14 @@ function createFetch(fetchCalls, options = {}) {
     const verb = target.startsWith(marker) ? target.slice(marker.length) : target.slice(target.lastIndexOf('/') + 1)
     fetchCalls.push({ url: target, options: callOptions })
     if (verb === 'status' || verb === 'start') {
+      const over = options.statusOverrides ?? {}
       return jsonResponse({
         ok: true,
         data: {
           ...STATUS,
+          ...over,
+          sidecar: { ...STATUS.sidecar, ...(over.sidecar ?? {}) },
+          model: { ...STATUS.model, ...(over.model ?? {}) },
           enabled: settings.enabled,
           memhub: memhubDetected ? STATUS.memhub : { detected: false, path: '', sizeBytes: 0 },
           context: withContext ? STATUS.context : null,
@@ -785,6 +789,52 @@ function createFetch(fetchCalls, options = {}) {
       }
       return jsonResponse({ ok: true, data: MEMHUB_IMPORT })
     }
+    if (verb === 'snapshot/list') {
+      return jsonResponse({
+        ok: true,
+        data: {
+          dir: '/tmp/snapshots',
+          items: [{
+            name: 'hy-memory-snapshot-2026-12-22.json',
+            path: '/tmp/snapshots/hy-memory-snapshot-2026-12-22.json',
+            exportedAt: '2026-12-22T00:30:00.000Z',
+            mtimeMs: Date.now() - 60_000,
+            bytes: 4096,
+            count: 5,
+            userId: 'dsh',
+            sdkVersion: '2.0.17',
+            embeddingDims: 384,
+            includeEmbeddings: true,
+            byLayer: { l2_fact: 4, l0_basic_info: 1 },
+          }],
+        },
+      })
+    }
+    if (verb === 'snapshot/export') {
+      return jsonResponse({
+        ok: true,
+        data: {
+          path: '/tmp/snapshots/hy-memory-snapshot-2026-12-22.json',
+          count: 5,
+          bytes: 4096,
+          embeddingDims: 384,
+          includeEmbeddings: true,
+          byLayer: { l2_fact: 4, l0_basic_info: 1 },
+          exportedAt: '2026-12-22T00:30:00.000Z',
+        },
+      })
+    }
+    if (verb === 'snapshot/import') {
+      return jsonResponse({
+        ok: true,
+        data: {
+          path: '/tmp/snapshots/hy-memory-snapshot-2026-12-22.json',
+          imported: 5,
+          reEmbedded: 0,
+          byLayer: { l2_fact: 4, l0_basic_info: 1 },
+        },
+      })
+    }
     return jsonResponse({ ok: true, data: {} })
   }
 }
@@ -822,7 +872,7 @@ function createHarness({
   withPrimitives, sessionPanel = true, memhubErrors = false, memhubDetected = true,
   updateCheck = 'current', autoUpdate = 'current', duplicates = 'some', explain = 'found',
   explained = ['m1'], injected = 'found', purge = 'ok', context = true, localeConflict = false,
-  slotConflict = false,
+  slotConflict = false, statusOverrides = null,
 }) {
   const slotRegistrations = []
   const tabRegistrations = []
@@ -837,7 +887,7 @@ function createHarness({
   const documentStub = createDocumentStub()
   const fetchImpl = createFetch(fetchCalls, {
     sessionPanel, memhubErrors, memhubDetected, updateCheck, autoUpdate, duplicates, explain,
-    explained, injected, purge, context, localeConflict, slotConflict,
+    explained, injected, purge, context, localeConflict, slotConflict, statusOverrides,
   })
 
   const requireStub = (specifier) => {
@@ -1092,11 +1142,11 @@ async function run({
   withPrimitives, label, sessionPanel = true, memhubErrors = false, memhubDetected = true,
   updateCheck = 'current', autoUpdate = 'current', duplicates = 'some', explain = 'found',
   explained = ['m1'], injected = 'found', purge = 'ok', context = true, localeConflict = false,
-  slotConflict = false,
+  slotConflict = false, statusOverrides = null,
 }) {
   const harness = createHarness({
     withPrimitives, sessionPanel, memhubErrors, memhubDetected, updateCheck, autoUpdate, duplicates, explain,
-    explained, injected, purge, context, localeConflict, slotConflict,
+    explained, injected, purge, context, localeConflict, slotConflict, statusOverrides,
   })
   const exported = harness.loaded.registration.factory(harness.requireStub)
   assert.ok(Array.isArray(exported.inject), `${label}: factory exports inject`)
@@ -2192,6 +2242,69 @@ const captureRun = await run({ withPrimitives: true, label: 'capture switch' })
 await exerciseCaptureToggle(captureRun)
 captureRun.mini.unmount()
 
+// SDK 2.0.17 UX polish: snapshot list/export/copy/import, upgrade notice + retry,
+// outputTokenParameter hint, and translated modelHealth failure codes.
+const sdk2017Run = await run({
+  withPrimitives: true,
+  label: 'sdk 2.0.17 UX',
+  statusOverrides: {
+    sidecar: { state: 'ready', venvReady: true, sdkVersion: '2.0.13', targetSdkVersion: '2.0.17', upgradeError: 'Network unreachable' },
+    modelHealth: { healthy: false, consecutive: 3, lastCode: 'OUTPUT_TRUNCATED', lastError: 'truncated', lastAt: Date.now() },
+  },
+})
+{
+  const t = await mountSection(sdk2017Run, 'zh')
+  await click(sdk2017Run, t('tabs.engine'))
+  const text = sdk2017Run.mini.text()
+  assert.ok(text.includes('输出达到 token 上限被截断'), 'OUTPUT_TRUNCATED is translated into actionable guidance')
+  assert.ok(text.includes('Network unreachable'), 'SDK upgrade fallback warning surfaces the error')
+  assert.ok(findButton(sdk2017Run, t('diag.sdkRetryUpgrade')) !== undefined, 'retry upgrade button renders')
+  await click(sdk2017Run, t('diag.sdkRetryUpgrade'))
+  assertPost(sdk2017Run, '/api/hy-memory/start', {})
+
+  await click(sdk2017Run, t('snapshot.export'))
+  assertPost(sdk2017Run, '/api/hy-memory/snapshot/export', { includeEmbeddings: true })
+  assert.ok(sdk2017Run.mini.text().includes('/tmp/snapshots/hy-memory-snapshot-2026-12-22.json'), 'snapshot export shows path')
+  await click(sdk2017Run, t('snapshot.copyPath'))
+  assert.ok(sdk2017Run.clipboardWrites.includes('/tmp/snapshots/hy-memory-snapshot-2026-12-22.json'), 'copy path writes snapshot path to clipboard')
+
+  await click(sdk2017Run, t('snapshot.import'))
+  assertPost(sdk2017Run, '/api/hy-memory/snapshot/list', {})
+  assert.ok(sdk2017Run.mini.text().includes('hy-memory-snapshot-2026-12-22.json'), 'restore modal lists recent snapshots')
+  await click(sdk2017Run, t('snapshot.importConfirm'))
+  assertPost(sdk2017Run, '/api/hy-memory/snapshot/import', {
+    path: '/tmp/snapshots/hy-memory-snapshot-2026-12-22.json',
+    requireEmpty: true,
+  })
+  assert.ok(sdk2017Run.mini.text().includes('已恢复 5 条记忆'), 'restore reports imported count')
+
+  // Open Memory engine details and check outputTokenParameter hint.
+  const detailButtons = findButtons(sdk2017Run, t('common.details'))
+  for (const btn of detailButtons) await activate(sdk2017Run, btn, 'details toggle')
+  assert.ok(sdk2017Run.mini.text().includes(t('engine.outputTokenHint')), 'outputTokenParameter hint renders in engine card')
+}
+sdk2017Run.mini.unmount()
+
+const upgradingBannerRun = await run({
+  withPrimitives: true,
+  label: 'sdk upgrading banner',
+  statusOverrides: {
+    sidecar: { state: 'installing', venvReady: true, sdkVersion: '2.0.13', targetSdkVersion: '2.0.17', upgradeError: '' },
+    modelHealth: { healthy: false, consecutive: 4, lastCode: 'LLM_ERROR', lastError: 'HTTP 503: AiSpot: system cpu overloaded', lastAt: Date.now() },
+  },
+})
+{
+  const t = await mountSection(upgradingBannerRun, 'zh')
+  const text = upgradingBannerRun.mini.text()
+  assert.ok(text.includes(t('banner.upgrading.title')), 'installing with existing venv shows SDK upgrading banner')
+  assert.ok(text.includes('2.0.17'), 'upgrading banner names target SDK version')
+  await click(upgradingBannerRun, t('tabs.engine'))
+  const engineText = upgradingBannerRun.mini.text()
+  assert.ok(engineText.includes('模型请求失败'), 'LLM_ERROR is translated into human copy')
+  assert.ok(engineText.includes('HTTP 503: AiSpot: system cpu overloaded'), 'upstream root cause detail renders alongside LLM_ERROR')
+}
+upgradingBannerRun.mini.unmount()
+
 console.log('panel-smoke: PASS')
 console.log(`  client.js: ${clientPath}`)
 console.log(`  with primitives: ${withSeed.slotRegistrations.length} slot registration(s), ${withSeed.tabRegistrations.length} tab type(s)`)
@@ -2218,5 +2331,6 @@ console.log(`  why gated: 为什么召回 only for ids in /explained (absent for
 console.log(`  injected text: clicking a recall entry posts /injected {at} and shows the capped mono block`)
 console.log(`  purge: typed PURGE gate, /purge {confirm:'PURGE'}, 已清除 N 条并归档, host refusals surfaced`)
 console.log(`  capture switch: 不捕获此项目 posts settings/set with permissions.disabledCaptureProjects`)
+console.log(`  sdk 2.0.17 UX: snapshot list/export/copy/import, upgrade notice/banner, outputTokenHint, OUTPUT_TRUNCATED copy verified`)
 console.log(`  poll isolation: section re-renders across a tick: ${isolation.sectionDelta}, activity subtree: +${isolation.activityDelta}, section total ${isolation.sectionTotal}`)
 console.log(`  effects: ${withSeed.effectLabels.join(' | ')}`)

@@ -107,7 +107,7 @@ export function recallPlan(scope = {}) {
   const key = scope.projectKey
   const plan = [
     { tier: 'personal', params: { user_ids: [user], agent_ids: [PERSONAL_AGENT] } },
-    // Chat search ignores `session_ids` (verified against 2.0.13: a session filter
+    // Chat search ignores `session_ids` (verified against 2.0.13 and 2.0.17: a session filter
     // returns zero hits, an agent filter returns them), so the session tier
     // searches by agent and narrows to its own session host-side.
     // The session tier narrows the same project agent host-side, so asking the

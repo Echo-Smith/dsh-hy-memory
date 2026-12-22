@@ -13,6 +13,7 @@ import {
   promotionLines,
   projectToPersonalPrompt,
   sessionToProjectPrompt,
+  summarizeFailureDetail,
 } from '../src/capture.js'
 import { projectAgentId, projectKey } from '../src/tiers.js'
 
@@ -416,6 +417,49 @@ test('a real task that also wrote memory is still captured', async () => {
     capture.handleSessionEvent(session, { seq: 4, type: 'turn/end', data: { turn: 1 } })
     await new Promise((resolve) => setTimeout(resolve, 80))
     assert.equal(calls.length, 1, 'a substantive task is still captured')
+  } finally {
+    capture.dispose()
+  }
+})
+
+test('summarizeFailureDetail extracts HTTP status and upstream message from SDK retry errors', () => {
+  const raw = "LLMRetryError: LLM call failed after 5 attempt(s) (model=aispot/deepseek); last error: InternalServerError: Error code: 503 - {'error': {'code': None, 'message': 'AiSpot: system cpu overloaded (current: 100.0%, threshold: 90%)', 'type': 'api_error'}}"
+  assert.equal(
+    summarizeFailureDetail({ agent_error_code: 'LLM_ERROR', error_message: raw }, 'LLM_ERROR'),
+    'HTTP 503: AiSpot: system cpu overloaded (current: 100.0%, threshold: 90%)',
+  )
+  assert.equal(
+    summarizeFailureDetail({ agent_error_code: 'LLM_ERROR' }, 'LLM_ERROR'),
+    'LLM_ERROR',
+  )
+})
+
+test('capture records upstream error detail in modelHealth instead of discarding it', async () => {
+  const state = fakeState()
+  const capture = createCapture({
+    queuePath: tempQueuePath(),
+    settings: () => ({ ...fakeSettings(), capture: { ...fakeSettings().capture, maxAttempts: 1 } }),
+    state,
+    activity: fakeActivity(),
+    getClient: () => ({
+      bridgeAddScene: async () => ({
+        success: false,
+        agent_error_code: 'LLM_ERROR',
+        error_message: "InternalServerError: Error code: 503 - {'error': {'message': 'AiSpot: system cpu overloaded'}}",
+      }),
+    }),
+    modelFor: () => null,
+    getLlm: () => null,
+    log: () => {},
+  })
+  try {
+    const session = fakeSession()
+    capture.handleSessionEvent(session, userEvent(1, '记录一下这个项目的构建命令是 node build.mjs'))
+    capture.handleSessionEvent(session, { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '收到。' }] } } })
+    capture.handleSessionEvent(session, { seq: 3, type: 'turn/end', data: { turn: 1 } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(state.data.modelHealth?.lastCode, 'LLM_ERROR')
+    assert.equal(state.data.modelHealth?.lastError, 'HTTP 503: AiSpot: system cpu overloaded')
   } finally {
     capture.dispose()
   }

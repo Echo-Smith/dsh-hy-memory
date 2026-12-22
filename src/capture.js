@@ -590,17 +590,18 @@ export function createCapture(deps) {
         : client.add(job.payload, { timeoutMs })
       const result = await addScene
       if (result?.success === false) {
-        const code = String(result?.agent_error_code ?? result?.error_code ?? 'unknown')
+        const code = String(result?.agent_error_code ?? result?.error_code ?? result?.reconcile_error_code ?? 'unknown')
+        const detail = summarizeFailureDetail(result, code)
         if (state?.data) {
-          state.data.lastAddError = { at: Date.now(), code, keys: Object.keys(result ?? {}).slice(0, 12), scene: job.scene }
+          state.data.lastAddError = { at: Date.now(), code, detail, keys: Object.keys(result ?? {}).slice(0, 12), scene: job.scene }
         }
-        recordModelFailure({ message: code, code })
+        recordModelFailure({ message: detail || code, code })
         if (transientFailure(result) && (job.attempts ?? 0) < maxAttempts(settings())) return 'retry'
         const kept = await fallbackToLite(client, job)
         activity?.record({
           kind: 'error',
           summary: kept ? 'capture reconcile failed; raw text kept' : 'capture write rejected',
-          detail: code,
+          detail: detail && detail !== code ? `${code}: ${detail}` : code,
           ok: false,
         })
         return 'drop'
@@ -1355,4 +1356,27 @@ export function createCapture(deps) {
     queueDepth,
     sessionCount: () => sessions.size,
   }
+}
+
+/**
+ * Distil a verbose SDK write error into a compact single-line root cause for
+ * `modelHealth.lastError` and activity logs.
+ */
+export function summarizeFailureDetail(result, fallbackCode = '') {
+  const raw = String(
+    result?.error_message
+    ?? result?.error
+    ?? result?.agent_error
+    ?? result?.message
+    ?? '',
+  ).replace(/\s+/g, ' ').trim()
+  if (!raw) return String(fallbackCode || '')
+  const statusMatch = /Error code:\s*(\d{3})\b/i.exec(raw)
+  const msgMatch = /['"]message['"]\s*:\s*['"]([^'"]+)['"]/.exec(raw)
+  if (statusMatch && msgMatch) {
+    return `HTTP ${statusMatch[1]}: ${msgMatch[1].trim()}`.slice(0, 240)
+  }
+  const rootMatch = /(?:root cause|last error)\s*:\s*(.+)$/i.exec(raw)
+  const concise = (rootMatch ? rootMatch[1] : raw).trim()
+  return concise.slice(0, 240)
 }

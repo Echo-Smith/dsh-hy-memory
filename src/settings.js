@@ -16,7 +16,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   narrative: { enabled: true },
   // Daily pass that merges exact duplicates; never deletes a unique memory.
   maintenance: { enabled: true, intervalHours: 24 },
-  llm: { source: 'dsh', provider: '', model: '', baseURL: '', maxTokens: 4096, agentMaxTokens: 4096, timeoutMs: 180000, disableReasoning: true },
+  llm: { source: 'dsh', provider: '', model: '', baseURL: '', maxTokens: 4096, agentMaxTokens: 4096, outputTokenParameter: 'max_tokens', timeoutMs: 180000, disableReasoning: true },
   embedding: { mode: 'local' },
   ui: { sessionPanel: true },
   // idleStopMs 0 = keep the engine up. It used to stop after 30 minutes, and the

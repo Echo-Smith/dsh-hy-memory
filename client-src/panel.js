@@ -83,6 +83,42 @@ function kindLabel(t, kind) {
   return value === key ? kind : value
 }
 
+function sidecarStateLabel(t, sidecar) {
+  if (sidecar?.state === 'installing' && sidecar?.venvReady === true) {
+    return t('state.upgrading')
+  }
+  return stateLabel(t, sidecar?.state)
+}
+
+function modelFailureMessage(t, health) {
+  const count = asNumber(health?.consecutive)
+  const code = String(health?.lastCode || '').trim()
+  const lastError = String(health?.lastError || '').trim()
+  const raw = code || lastError
+  const upper = `${code} ${lastError}`.toUpperCase()
+  const known = [
+    ['OUTPUT_TRUNCATED', 'usage.modelFailing.outputTruncated'],
+    ['EMPTY_RESPONSE', 'usage.modelFailing.emptyResponse'],
+    ['EMBEDDING_FAILED', 'usage.modelFailing.embeddingFailed'],
+    ['JSON_PARSE_FAILED', 'usage.modelFailing.reconcileFailed'],
+    ['RECONCILE_FAILED', 'usage.modelFailing.reconcileFailed'],
+    ['LLM_UNAVAILABLE', 'usage.modelFailing.llmUnavailable'],
+    ['LLM_ERROR', 'usage.modelFailing.llmError'],
+  ]
+  let text = t('usage.modelFailing', { count, code: raw })
+  for (const [token, key] of known) {
+    if (upper.includes(token)) {
+      text = t(key, { count, code: raw })
+      break
+    }
+  }
+  if (lastError && lastError !== code) {
+    const brief = lastError.length > 160 ? `${lastError.slice(0, 160)}…` : lastError
+    text = `${text} ${t('usage.modelFailing.detail', { detail: brief })}`
+  }
+  return text
+}
+
 function tierLabel(t, tier) {
   if (!TIERS.includes(tier)) return tier
   return t(`tabs.${tier}`)
@@ -725,6 +761,18 @@ export function SettingsSection(props) {
   const [eraseBusy, setEraseBusy] = React.useState(false)
   const [eraseUsage, setEraseUsage] = React.useState(null)
   const [eraseError, setEraseError] = React.useState('')
+  // SDK-native lossless snapshot backup/restore (preserves ids, layers and vectors).
+  const [snapshotBusy, setSnapshotBusy] = React.useState('')
+  const [snapshotNotice, setSnapshotNotice] = React.useState('')
+  const [snapshotExportedPath, setSnapshotExportedPath] = React.useState('')
+  const [snapshotPathCopied, setSnapshotPathCopied] = React.useState(false)
+  const [snapshotError, setSnapshotError] = React.useState('')
+  const [snapshotOpen, setSnapshotOpen] = React.useState(false)
+  const [snapshotPath, setSnapshotPath] = React.useState('')
+  const [snapshotMerge, setSnapshotMerge] = React.useState(false)
+  const [snapshotItems, setSnapshotItems] = React.useState([])
+  const [snapshotLoading, setSnapshotLoading] = React.useState(false)
+  const snapshotCopyTimer = React.useRef(null)
   // Session narratives, read from the engine rather than kept separately.
   const [narratives, setNarratives] = React.useState({ items: [], error: '' })
   const [profileState, setProfileState] = React.useState({ data: null, error: '' })
@@ -776,6 +824,7 @@ export function SettingsSection(props) {
       provider: model.provider ?? '',
       model: model.model ?? '',
       maxTokens: model.maxTokens ?? 4096,
+      outputTokenParameter: model.outputTokenParameter === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens',
       timeoutMs: model.timeoutMs ?? 180000,
       halfLifeDays: status?.recall?.halfLifeDays ?? 30,
       concurrency: status?.captureSettings?.concurrency ?? 2,
@@ -797,6 +846,7 @@ export function SettingsSection(props) {
           provider: engine.provider,
           model: engine.model,
           maxTokens: Number(engine.maxTokens) || 4096,
+          outputTokenParameter: engine.outputTokenParameter === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens',
           timeoutMs: Number(engine.timeoutMs) || 180000,
           disableReasoning: engine.disableReasoning !== false,
         },
@@ -820,6 +870,7 @@ export function SettingsSection(props) {
     if (dupeNoticeTimer.current !== null) clearTimeout(dupeNoticeTimer.current)
     if (savedTimer.current !== null) clearTimeout(savedTimer.current)
     if (copyTimer.current !== null) clearTimeout(copyTimer.current)
+    if (snapshotCopyTimer.current !== null) clearTimeout(snapshotCopyTimer.current)
   }, [])
 
   React.useEffect(() => {
@@ -1469,10 +1520,14 @@ export function SettingsSection(props) {
     // away while the status read is in flight.
     if (statusLoading && status === null) return null
     if (sidecarReady && statusError === '') return null
-    const title = t('banner.notReady.title')
+    const title = sidecar?.state === 'installing' && sidecar?.venvReady === true
+      ? t('banner.upgrading.title')
+      : t('banner.notReady.title')
     const body = statusError !== ''
       ? t('banner.error', { message: statusError })
-      : t('banner.notReady.body', { state: stateLabel(t, sidecar?.state) })
+      : sidecar?.state === 'installing' && sidecar?.venvReady === true
+        ? t('banner.upgrading.body', { target: sidecar?.targetSdkVersion || '' })
+        : t('banner.notReady.body', { state: sidecarStateLabel(t, sidecar) })
     const children = [
       h('div', { key: 'text', className: 'hm-bannerText' },
         h('strong', null, title),
@@ -1982,6 +2037,169 @@ export function SettingsSection(props) {
     }
   }
 
+  const loadSnapshots = async () => {
+    setSnapshotLoading(true)
+    try {
+      const data = await api.snapshotList()
+      const items = asArray(data?.items)
+      setSnapshotItems(items)
+      if (snapshotPath.trim() === '' && items.length > 0 && typeof items[0]?.path === 'string') {
+        setSnapshotPath(items[0].path)
+      }
+    } catch {
+      setSnapshotItems([])
+    } finally {
+      setSnapshotLoading(false)
+    }
+  }
+
+  const openSnapshotModal = () => {
+    setSnapshotError('')
+    setSnapshotOpen(true)
+    void loadSnapshots()
+  }
+
+  const copySnapshotPath = async () => {
+    if (snapshotExportedPath === '') return
+    const ok = await copyToClipboard(snapshotExportedPath)
+    if (!ok) return
+    setSnapshotPathCopied(true)
+    if (snapshotCopyTimer.current !== null) clearTimeout(snapshotCopyTimer.current)
+    snapshotCopyTimer.current = setTimeout(() => { setSnapshotPathCopied(false) }, COPY_FEEDBACK_MS)
+  }
+
+  const exportSnapshot = async () => {
+    if (snapshotBusy !== '') return
+    setSnapshotBusy('export')
+    setSnapshotError('')
+    setSnapshotNotice('')
+    setSnapshotExportedPath('')
+    setSnapshotPathCopied(false)
+    try {
+      const data = await api.snapshotExport({ includeEmbeddings: true })
+      const path = String(data?.path ?? '')
+      setSnapshotNotice(t('snapshot.exported', {
+        n: asNumber(data?.count),
+        size: formatBytes(asNumber(data?.bytes)),
+        path,
+      }))
+      if (path !== '') {
+        setSnapshotExportedPath(path)
+        setSnapshotPath(path)
+      }
+    } catch (error) {
+      setSnapshotError(errorMessage(error))
+    } finally {
+      setSnapshotBusy('')
+    }
+  }
+
+  const importSnapshot = async () => {
+    if (snapshotBusy !== '') return
+    const target = snapshotPath.trim()
+    if (!target) {
+      setSnapshotError(t('snapshot.pathRequired'))
+      return
+    }
+    setSnapshotBusy('import')
+    setSnapshotError('')
+    setSnapshotNotice('')
+    setSnapshotExportedPath('')
+    try {
+      const data = await api.snapshotImport({ path: target, requireEmpty: !snapshotMerge })
+      setSnapshotOpen(false)
+      setSnapshotNotice(t('snapshot.imported', {
+        n: asNumber(data?.imported),
+        reEmbedded: asNumber(data?.reEmbedded),
+      }))
+      refresh()
+    } catch (error) {
+      const code = error?.code ?? ''
+      setSnapshotError(
+        code === 'snapshot_target_not_empty'
+          ? t('snapshot.error.notEmpty')
+          : code === 'snapshot_missing'
+            ? t('snapshot.error.missing')
+            : code === 'embedding_mismatch'
+              ? t('snapshot.error.embeddingMismatch')
+              : code === 'snapshot_user_mismatch'
+                ? t('snapshot.error.userMismatch')
+                : errorMessage(error),
+      )
+    } finally {
+      setSnapshotBusy('')
+    }
+  }
+
+  const renderSnapshotModal = () => h(ui.Modal, {
+    open: snapshotOpen,
+    onClose: () => { if (snapshotBusy === '') { setSnapshotOpen(false); setSnapshotError('') } },
+    title: t('snapshot.importTitle'),
+    closeLabel: t('common.close'),
+    footer: h('div', { className: 'hm-row' },
+      h(ui.Button, {
+        size: 'sm', variant: 'ghost', 'data-modal-autofocus': '',
+        onClick: () => { setSnapshotOpen(false); setSnapshotError('') },
+      }, t('row.confirmDelete.cancel')),
+      h(ui.Button, {
+        size: 'sm', variant: 'primary',
+        disabled: snapshotBusy !== '' || snapshotPath.trim() === '',
+        onClick: () => { void importSnapshot() },
+      }, snapshotBusy === 'import' ? t('snapshot.importing') : t('snapshot.importConfirm'))),
+  },
+  h('p', { className: 'hm-muted' }, t('snapshot.importBody')),
+  h('div', { className: 'hm-field' },
+    h('span', { className: 'hm-fieldLabel' }, t('snapshot.recentLabel')),
+    snapshotLoading
+      ? h('p', { className: 'hm-muted' }, t('common.loading'))
+      : snapshotItems.length === 0
+        ? h('p', { className: 'hm-muted' }, t('snapshot.recentEmpty'))
+        : h('div', { className: 'hm-snapshotList', role: 'listbox', 'aria-label': t('snapshot.recentLabel') },
+          snapshotItems.map((item) => {
+            const selected = snapshotPath.trim() === item.path
+            const stamp = item.exportedAt ? timeText(t, Date.parse(item.exportedAt) || item.mtimeMs, Date.now()) : ''
+            return h('button', {
+              key: item.path,
+              type: 'button',
+              role: 'option',
+              'aria-selected': selected,
+              'data-selected': selected ? 'true' : 'false',
+              className: 'hm-snapshotOption',
+              disabled: snapshotBusy !== '',
+              onClick: () => { setSnapshotPath(item.path); setSnapshotError('') },
+            },
+            h('span', { className: 'hm-mono' }, item.name),
+            h('span', { className: 'hm-snapshotMeta' },
+              h('span', null, t('snapshot.itemSummary', {
+                n: asNumber(item.count),
+                size: formatBytes(asNumber(item.bytes)),
+              })),
+              item.sdkVersion ? h('span', null, `SDK ${item.sdkVersion}`) : null,
+              stamp !== '' ? h('span', null, stamp) : null))
+          }))),
+  h('label', { className: 'hm-field hm-purgeField' },
+    h('span', { className: 'hm-fieldLabel' }, t('snapshot.pathLabel')),
+    h('span', { className: 'hm-inputWrap' },
+      h('input', {
+        type: 'text',
+        className: 'hm-input',
+        value: snapshotPath,
+        disabled: snapshotBusy !== '',
+        placeholder: t('snapshot.pathPlaceholder'),
+        'aria-label': t('snapshot.pathLabel'),
+        onChange: (event) => setSnapshotPath(String(event.target.value ?? '')),
+      }))),
+  h('label', { className: 'hm-captureToggle' },
+    h('input', {
+      type: 'checkbox',
+      className: 'hm-captureCheck',
+      checked: snapshotMerge,
+      disabled: snapshotBusy !== '',
+      onChange: (event) => setSnapshotMerge(event.target.checked),
+    }),
+    t('snapshot.allowNonEmpty')),
+  snapshotError !== '' ? h('p', { className: 'hm-error', role: 'alert' }, snapshotError) : null)
+
   const formatBytes = (bytes) => {
     if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
     const units = ['B', 'KB', 'MB', 'GB']
@@ -2141,6 +2359,14 @@ export function SettingsSection(props) {
       h('div', { key: 'mode', className: 'hm-field' },
         h('span', { className: 'hm-fieldLabel' }, t('diag.mode')),
         h('span', { className: 'hm-fieldValue' }, status?.mode ?? t('diag.unknown'))),
+      ...(sidecar?.sdkVersion || sidecar?.targetSdkVersion
+        ? [h('div', { key: 'sdkVersion', className: 'hm-field' },
+          h('span', { className: 'hm-fieldLabel' }, t('diag.sdkVersion')),
+          h('span', { className: 'hm-fieldValue hm-mono' },
+            sidecar?.sdkVersion && sidecar?.targetSdkVersion && sidecar.sdkVersion !== sidecar.targetSdkVersion
+              ? `${sidecar.sdkVersion} (target ${sidecar.targetSdkVersion})`
+              : sidecar?.sdkVersion || sidecar?.targetSdkVersion))]
+        : []),
       h('div', { key: 'scene', className: 'hm-field' },
         h('span', { className: 'hm-fieldLabel' }, t('diag.scene')),
         h('span', { className: 'hm-fieldValue' }, status?.scene ?? t('diag.unknown'))),
@@ -2220,8 +2446,28 @@ export function SettingsSection(props) {
         h('span', { className: 'hm-fieldLabel' }, t('diag.sidecar')),
         h('span', { className: 'hm-fieldValue' },
           h(ui.StateDot, { state: dotState(sidecar?.state) }),
-          stateLabel(t, sidecar?.state),
+          sidecarStateLabel(t, sidecar),
           sidecar?.port ? h('span', { className: 'hm-mono' }, `:${sidecar.port}`) : null)),
+      (sidecar?.upgradeError || (sidecar?.sdkVersion && sidecar?.targetSdkVersion && sidecar.sdkVersion !== sidecar.targetSdkVersion))
+        ? h('div', { className: 'hm-upgradeNotice', role: 'status' },
+          h('span', { title: sidecar?.upgradeError || undefined },
+            sidecar?.upgradeError
+              ? t('diag.sdkUpgradeFailed', {
+                current: sidecar?.sdkVersion || t('diag.unknown'),
+                target: sidecar?.targetSdkVersion || '',
+                error: sidecar.upgradeError,
+              })
+              : t('diag.sdkBehind', {
+                current: sidecar?.sdkVersion || t('diag.unknown'),
+                target: sidecar?.targetSdkVersion || '',
+              })),
+          h(ui.Button, {
+            size: 'sm',
+            variant: 'outline',
+            disabled: starting,
+            onClick: startSidecar,
+          }, starting ? t('banner.starting') : t('diag.sdkRetryUpgrade')))
+        : null,
       totalCount !== null
         ? h('p', { className: 'hm-countLine' }, t('counts.total', { n: totalCount }))
         : null,
@@ -2248,6 +2494,18 @@ export function SettingsSection(props) {
         h(ui.Button, {
           size: 'sm',
           variant: 'outline',
+          disabled: snapshotBusy !== '',
+          onClick: () => { void exportSnapshot() },
+        }, snapshotBusy === 'export' ? t('snapshot.exporting') : t('snapshot.export')),
+        h(ui.Button, {
+          size: 'sm',
+          variant: 'outline',
+          disabled: snapshotBusy !== '',
+          onClick: () => { openSnapshotModal() },
+        }, t('snapshot.import')),
+        h(ui.Button, {
+          size: 'sm',
+          variant: 'outline',
           className: 'hm-dangerAction',
           disabled: purgeBusy !== '',
           onClick: () => {
@@ -2269,6 +2527,20 @@ export function SettingsSection(props) {
             className: `hm-dupeHint${purgeError !== '' ? ' hm-error' : ''}`,
             role: 'status',
           }, purgeHint())
+          : null,
+        snapshotNotice !== '' || (snapshotError !== '' && !snapshotOpen)
+          ? h('span', { className: 'hm-inlineAction' },
+            h('span', {
+              className: `hm-dupeHint${snapshotError !== '' && !snapshotOpen ? ' hm-error' : ''}`,
+              role: 'status',
+            }, snapshotError !== '' && !snapshotOpen ? snapshotError : snapshotNotice),
+            snapshotExportedPath !== '' && snapshotError === ''
+              ? h(ui.Button, {
+                size: 'sm',
+                variant: 'ghost',
+                onClick: () => { void copySnapshotPath() },
+              }, snapshotPathCopied ? t('row.copied') : t('snapshot.copyPath'))
+              : null)
           : null),
       diagOpen ? h('dl', { className: 'hm-grid' }, details) : null,
       diagOpen ? h('pre', { className: 'hm-pre' }, JSON.stringify(status, null, 2)) : null)
@@ -2330,8 +2602,7 @@ export function SettingsSection(props) {
         h('h2', { className: 'hm-h2' }, t('usage.title'))),
       h('p', { className: 'hm-muted' }, t('usage.intro')),
       health && health.healthy === false
-        ? h('p', { className: 'hm-error' },
-          t('usage.modelFailing', { count: health.consecutive, code: health.lastCode || health.lastError || '' }))
+        ? h('p', { className: 'hm-error', title: health.lastError || undefined }, modelFailureMessage(t, health))
         : null,
       h('div', { className: 'hm-usageGrid' },
         row(t('usage.recalls'), String(usage?.turns ?? 0), t('usage.recallsHint')),
@@ -2419,6 +2690,15 @@ export function SettingsSection(props) {
             onChange: (event) => setEngine({ ...engine, maxTokens: event.target.value }),
           })),
         h('label', { className: 'hm-field' },
+          h('span', { className: 'hm-fieldLabel' }, t('engine.outputTokenParam')),
+          h('select', {
+            className: 'hm-input',
+            value: engine.outputTokenParameter === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens',
+            onChange: (event) => setEngine({ ...engine, outputTokenParameter: event.target.value }),
+          },
+          h('option', { value: 'max_tokens' }, 'max_tokens'),
+          h('option', { value: 'max_completion_tokens' }, 'max_completion_tokens'))),
+        h('label', { className: 'hm-field' },
           h('span', { className: 'hm-fieldLabel' }, t('engine.timeoutMs')),
           h('input', {
             className: 'hm-input', type: 'number', min: '1000', step: '1000',
@@ -2461,6 +2741,7 @@ export function SettingsSection(props) {
           }),
           t('engine.disableReasoning'))),
       h('p', { className: 'hm-muted' }, t('engine.hint')),
+      h('p', { className: 'hm-muted' }, t('engine.outputTokenHint')),
       h('div', { className: 'hm-row' },
         h(ui.Button, { size: 'sm', variant: 'primary', disabled: engineBusy, onClick: () => { void saveEngine() } },
           engineBusy ? t('engine.saving') : t('engine.save'))),
@@ -2579,5 +2860,6 @@ export function SettingsSection(props) {
     renderDupeModal(),
     renderWhyModal(),
     renderPurgeModal(),
-    renderEraseModal())
+    renderEraseModal(),
+    renderSnapshotModal())
 }

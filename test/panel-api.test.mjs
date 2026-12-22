@@ -12,7 +12,7 @@ function fakeState() {
   }
 }
 
-function harness({ settings = DEFAULT_SETTINGS, getClient = () => null, readProjectIndex = () => ({}), sidecarClient = null } = {}) {
+function harness({ settings = DEFAULT_SETTINGS, getClient = () => null, readProjectIndex = () => ({}), sidecarClient = null, sidecarStatus = {}, snapshotDir } = {}) {
   const state = fakeState()
   const activity = new ActivityLog()
   const current = settings
@@ -26,7 +26,11 @@ function harness({ settings = DEFAULT_SETTINGS, getClient = () => null, readProj
   const api = createPanelApi({
     settings: () => current,
     sidecar: {
-      status: () => ({ state: 'idle', port: 0, pid: 0, startedAt: 0, lastError: '', venvReady: false }),
+      status: () => ({
+        state: 'idle', port: 0, pid: 0, startedAt: 0, lastError: '', venvReady: false,
+        sdkVersion: '2.0.17', targetSdkVersion: '2.0.17', upgradeError: '',
+        ...sidecarStatus,
+      }),
       // Routes that talk to the sidecar directly read this, not getClient.
       get client() { return sidecarClient },
     },
@@ -38,6 +42,7 @@ function harness({ settings = DEFAULT_SETTINGS, getClient = () => null, readProj
     contextOf: () => ({ projectKey: 'p1', sessionId: 's1', sessionTitle: 'Fixing the build' }),
     onSettingsChange: async (patch) => mergeSettings(current, patch),
     readProjectIndex,
+    snapshotDir,
     // Tests keep their journal in memory; the real one lives on disk and is
     // shared across plugin instances.
     recallJournal: {
@@ -91,6 +96,9 @@ test('every contract route is registered as an exact POST below /api', () => {
     '/api/hy-memory/merge',
     '/api/hy-memory/update/check',
     '/api/hy-memory/update/install',
+    '/api/hy-memory/snapshot/list',
+    '/api/hy-memory/snapshot/export',
+    '/api/hy-memory/snapshot/import',
   ])
   // The explicit list above is the contract; these two keep the table and the
   // registered routes in step with it.
@@ -385,4 +393,117 @@ test('a millisecond timestamp is left alone', async () => {
   })
   const body = await (await api.routes.find((r) => r.path.endsWith('/profile')).fetch(post('profile', {}))).json()
   assert.equal(body.data.profile.at, millis, 'already-ms values are not multiplied again')
+})
+
+test('status exposes sdkVersion and model outputTokenParameter', async () => {
+  const settings = mergeSettings(DEFAULT_SETTINGS, { llm: { outputTokenParameter: 'max_completion_tokens' } })
+  const { api } = harness({
+    settings,
+    sidecarStatus: { sdkVersion: '2.0.17', targetSdkVersion: '2.0.17', upgradeError: '' },
+  })
+  const body = await (await api.routes.find((r) => r.path.endsWith('/status')).fetch(post('status', {}))).json()
+  assert.equal(body.data.sidecar.sdkVersion, '2.0.17')
+  assert.equal(body.data.sidecar.targetSdkVersion, '2.0.17')
+  assert.equal(body.data.model.outputTokenParameter, 'max_completion_tokens')
+})
+
+test('snapshot export writes a lossless archive and snapshot import restores it', async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'hy-snapshot-test-'))
+  let importedArgs = null
+  const nodes = [
+    { node_id: 'n1', user_id: 'dsh', layer: 'l2_fact', content: 'Uses Vite 6', embedding: [0.1, 0.2] },
+    { node_id: 'n2', user_id: 'dsh', layer: 'l0_basic_info', content: 'Name is Echo', embedding: [0.3, 0.4] },
+  ]
+  try {
+    const { api } = harness({
+      snapshotDir: dir,
+      sidecarClient: {
+        bridgeExportMemories: async () => ({
+          success: true,
+          count: 2,
+          embedding_dims: 2,
+          by_layer: { l2_fact: 1, l0_basic_info: 1 },
+          nodes,
+        }),
+        bridgeImportMemories: async (payload) => {
+          importedArgs = payload
+          return { success: true, imported_count: payload.nodes.length, re_embedded: 0, by_layer: { l2_fact: 1, l0_basic_info: 1 } }
+        },
+      },
+    })
+    const expRoute = api.routes.find((r) => r.path.endsWith('/snapshot/export'))
+    const expRes = await expRoute.fetch(post('snapshot/export', { includeEmbeddings: true }))
+    assert.equal(expRes.status, 200)
+    const expBody = await expRes.json()
+    assert.equal(expBody.data.count, 2)
+    assert.equal(expBody.data.embeddingDims, 2)
+    const onDisk = JSON.parse(readFileSync(expBody.data.path, 'utf8'))
+    assert.equal(onDisk.schema, 'hy-memory-snapshot-v1')
+    assert.equal(onDisk.nodes.length, 2)
+
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(join(dir, 'not-a-snapshot.json'), '{"hello":"world"}')
+    const listRoute = api.routes.find((r) => r.path.endsWith('/snapshot/list'))
+    const listRes = await listRoute.fetch(post('snapshot/list', {}))
+    assert.equal(listRes.status, 200)
+    const listBody = await listRes.json()
+    assert.equal(listBody.data.items.length, 1, 'valid snapshots are listed and non-snapshot JSON is ignored')
+    assert.equal(listBody.data.items[0].path, expBody.data.path)
+    assert.equal(listBody.data.items[0].count, 2)
+    assert.equal(listBody.data.items[0].sdkVersion, '2.0.17')
+
+    const impRoute = api.routes.find((r) => r.path.endsWith('/snapshot/import'))
+    const impRes = await impRoute.fetch(post('snapshot/import', { path: expBody.data.path }))
+    assert.equal(impRes.status, 200)
+    const impBody = await impRes.json()
+    assert.equal(impBody.data.imported, 2)
+    assert.equal(impBody.data.reEmbedded, 0)
+    assert.equal(importedArgs.require_empty, true)
+    assert.equal(importedArgs.nodes.length, 2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('snapshot import maps non-empty store, missing file and user mismatch to clear errors', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'hy-snapshot-err-'))
+  const file = join(dir, 'snap.json')
+  writeFileSync(file, JSON.stringify({ userId: 'dsh', nodes: [{ node_id: 'n1', user_id: 'dsh', content: 'x' }] }))
+  const otherUserFile = join(dir, 'other.json')
+  writeFileSync(otherUserFile, JSON.stringify({ userId: 'alice', nodes: [{ node_id: 'n1', user_id: 'alice', content: 'x' }] }))
+  try {
+    const { api } = harness({
+      sidecarClient: {
+        bridgeImportMemories: async () => ({
+          success: false,
+          error_message: "user_id 'dsh' already has memories. Import requires an empty user.",
+        }),
+      },
+    })
+    const impRoute = api.routes.find((r) => r.path.endsWith('/snapshot/import'))
+
+    const missingPath = await impRoute.fetch(post('snapshot/import', {}))
+    assert.equal(missingPath.status, 400)
+    assert.equal((await missingPath.json()).error.code, 'snapshot_path_required')
+
+    const missingFile = await impRoute.fetch(post('snapshot/import', { path: join(dir, 'nope.json') }))
+    assert.equal(missingFile.status, 404)
+    assert.equal((await missingFile.json()).error.code, 'snapshot_missing')
+
+    const wrongUser = await impRoute.fetch(post('snapshot/import', { path: otherUserFile }))
+    assert.equal(wrongUser.status, 409)
+    assert.equal((await wrongUser.json()).error.code, 'snapshot_user_mismatch')
+
+    const nonEmpty = await impRoute.fetch(post('snapshot/import', { path: file }))
+    assert.equal(nonEmpty.status, 409)
+    assert.equal((await nonEmpty.json()).error.code, 'snapshot_target_not_empty')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

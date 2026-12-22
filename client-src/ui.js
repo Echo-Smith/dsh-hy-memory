@@ -540,6 +540,13 @@ const PANEL_CSS = `
 .hm-dangerAction,
 .hm-dangerAction:hover { color:var(--dsw-alias-state-error-primary) !important; border-color:var(--dsw-alias-state-error-primary) !important; }
 .hm-dupeHint { font-size:11px; color:var(--dsw-alias-label-secondary); }
+.hm-snapshotList { display:flex; flex-direction:column; gap:6px; max-height:180px; overflow:auto; }
+.hm-snapshotOption { appearance:none; width:100%; text-align:left; display:flex; flex-direction:column; gap:2px; padding:8px 10px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; cursor:pointer; }
+.hm-snapshotOption:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.hm-snapshotOption[data-selected="true"] { border-color:var(--dsw-alias-brand-primary); background:var(--dsw-alias-interactive-bg-hover); }
+.hm-snapshotMeta { font-size:11px; color:var(--dsw-alias-label-secondary); display:flex; gap:8px; flex-wrap:wrap; }
+.hm-upgradeNotice { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 10px; border-radius:8px; border:1px solid var(--dsw-alias-state-warn-primary); background:var(--dsw-alias-bg-layer-2); font-size:12px; color:var(--dsw-alias-label-secondary); }
+.hm-inlineAction { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .hm-captureToggle { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--dsw-alias-label-secondary); cursor:pointer; }
 .hm-captureCheck { width:13px; height:13px; margin:0; accent-color:var(--dsw-alias-brand-primary); cursor:pointer; }
 .hm-captureCheck:disabled { cursor:not-allowed; opacity:0.5; }

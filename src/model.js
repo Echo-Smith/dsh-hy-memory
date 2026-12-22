@@ -97,6 +97,11 @@ export function buildModelEnv(route, settings) {
     env.MEMORY_LLM_MAX_TOKENS = String(Math.floor(maxTokens))
     env.MEMORY_AGENT_MAX_TOKENS = String(Math.floor(Number(configured.agentMaxTokens) || maxTokens))
   }
+  // hy-memory >= 2.0.16 supports choosing between `max_tokens` and
+  // `max_completion_tokens` for OpenAI reasoning/newer model gateways.
+  env.MEMORY_LLM_OUTPUT_TOKEN_PARAMETER = configured.outputTokenParameter === 'max_completion_tokens'
+    ? 'max_completion_tokens'
+    : 'max_tokens'
   const timeoutMs = Number(configured.timeoutMs)
   if (Number.isFinite(timeoutMs) && timeoutMs > 0) env.MEMORY_LLM_TIMEOUT = String(Math.ceil(timeoutMs / 1000))
   // The standard switch is `reasoning_effort: "none"`: verified on the gateway to

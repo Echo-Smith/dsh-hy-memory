@@ -623,6 +623,7 @@ function createRuntime(ctx, config) {
       || (previous.llm?.source ?? '') !== (settings.llm?.source ?? '')
       || (previous.llm?.baseURL ?? '') !== (settings.llm?.baseURL ?? '')
       || (previous.llm?.apiKey ?? '') !== (settings.llm?.apiKey ?? '')
+      || (previous.llm?.outputTokenParameter ?? 'max_tokens') !== (settings.llm?.outputTokenParameter ?? 'max_tokens')
     const needsRestart = ['mode', 'embedding', 'language'].some((key) => JSON.stringify(previous[key]) !== JSON.stringify(settings[key])) || llmChanged
     if (needsRestart && sidecar) {
       // Stop whatever is running regardless of the reported state: a sidecar in

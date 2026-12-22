@@ -67,3 +67,16 @@ test('a custom endpoint overrides the profile route', () => {
   assert.equal(env.MEMORY_LLM_BASE_URL, 'http://custom/v1')
   assert.equal(env.MEMORY_LLM_MODEL, 'my-model')
 })
+
+test('outputTokenParameter forwards max_completion_tokens and defaults to max_tokens', () => {
+  const route = resolveDshRoute(PROVIDERS, {}, { llm: { provider: 'magpie', model: 'aiping/DeepSeek-V4.1-Flash-1017' } }, DOT_ENV)
+  assert.equal(buildModelEnv(route, { llm: {} }).MEMORY_LLM_OUTPUT_TOKEN_PARAMETER, 'max_tokens')
+  assert.equal(
+    buildModelEnv(route, { llm: { outputTokenParameter: 'max_completion_tokens' } }).MEMORY_LLM_OUTPUT_TOKEN_PARAMETER,
+    'max_completion_tokens',
+  )
+  assert.equal(
+    buildModelEnv(route, { llm: { outputTokenParameter: 'invalid_value' } }).MEMORY_LLM_OUTPUT_TOKEN_PARAMETER,
+    'max_tokens',
+  )
+})

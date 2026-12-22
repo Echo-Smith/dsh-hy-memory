@@ -189,7 +189,11 @@ var api = {
   // personal tier on the host; the panel only chooses the source.
   memhubExport: () => request("memhub/export"),
   memhubPull: () => request("memhub/pull"),
-  memhubImport: (path) => request("memhub/import", typeof path === "string" && path !== "" ? { path } : {})
+  memhubImport: (path) => request("memhub/import", typeof path === "string" && path !== "" ? { path } : {}),
+  // SDK-native lossless snapshot backup & restore (hy-memory >= 2.0.16).
+  snapshotList: () => request("snapshot/list", {}),
+  snapshotExport: (opts) => request("snapshot/export", opts ?? {}),
+  snapshotImport: (payload) => request("snapshot/import", payload ?? {})
 };
 
 // locale/zh.json
@@ -216,6 +220,8 @@ var zh_default = {
   "common.hideDetails": "收起详情",
   "banner.notReady.title": "Hy-Memory 侧车尚未就绪",
   "banner.notReady.body": "侧车状态：{state}。记忆的召回与沉淀在启动后恢复。",
+  "banner.upgrading.title": "正在升级 Hy-Memory 引擎 SDK",
+  "banner.upgrading.body": "正在就地更新到 hy-memory {target}，完成后会自动恢复记忆服务。",
   "banner.lastError": "最近错误：{message}",
   "banner.error": "无法读取记忆状态：{message}",
   "banner.start": "启动侧车",
@@ -264,6 +270,8 @@ var zh_default = {
   "memhub.error.generic": "操作失败：{message}",
   "state.ready": "就绪",
   "state.starting": "启动中",
+  "state.installing": "安装环境中",
+  "state.upgrading": "升级引擎 SDK 中",
   "state.stopped": "已停止",
   "state.error": "错误",
   "state.unknown": "未知",
@@ -446,6 +454,13 @@ var zh_default = {
   "usage.lexical": "字面兜底",
   "usage.lexicalHint": "语义不足时的次数",
   "usage.modelFailing": "模型连续失败 {count} 次（{code}），建议在「记忆引擎」里换一个模型",
+  "usage.modelFailing.outputTruncated": "模型连续失败 {count} 次（{code}）：输出达到 token 上限被截断，建议在「记忆引擎」调大「最大 tokens」或开启「关闭模型思考模式」",
+  "usage.modelFailing.emptyResponse": "模型连续失败 {count} 次（{code}）：模型返回空文本（常见于思考模式耗尽输出预算），建议开启「关闭模型思考模式」或换模型",
+  "usage.modelFailing.embeddingFailed": "模型连续失败 {count} 次（{code}）：向量嵌入调用失败，请检查嵌入配置或网络后重试",
+  "usage.modelFailing.reconcileFailed": "模型连续失败 {count} 次（{code}）：记忆整理返回格式异常，建议在「记忆引擎」换用指令遵循更稳定的模型",
+  "usage.modelFailing.llmUnavailable": "模型连续失败 {count} 次（{code}）：模型接口暂不可达，请检查网关或 API Key 配置",
+  "usage.modelFailing.llmError": "模型连续失败 {count} 次（{code}）：模型请求失败（常见为上游过载/限流或参数不兼容），可在「记忆引擎」换模型或稍后重试",
+  "usage.modelFailing.detail": "详情：{detail}",
   "usage.intro": "记忆引擎在本进程里的调用量与注入开销。模型在下方「记忆引擎」里选择。",
   "engine.modelEmpty": "这个 profile 没有可用的模型",
   "erase.action": "清除全部数据",
@@ -495,7 +510,34 @@ var zh_default = {
   "why.usage.no_overlap": "回复里没看到这条记忆的内容",
   "why.usage.unknown": "无法判断（记忆太短）",
   "diag.maintenance": "上次整理",
-  "diag.maintenanceValue": "{time} · 合并 {n} 条重复"
+  "diag.maintenanceValue": "{time} · 合并 {n} 条重复",
+  "diag.sdkVersion": "引擎 SDK 版本",
+  "diag.sdkBehind": "当前运行引擎 SDK v{current}（目标 v{target}），可重试升级。",
+  "diag.sdkUpgradeFailed": "引擎 SDK 升级到 v{target} 失败（当前已回退继续运行 v{current}）：{error}",
+  "diag.sdkRetryUpgrade": "重试升级",
+  "engine.outputTokenParam": "输出上限参数",
+  "engine.outputTokenHint": "默认使用 max_tokens；仅当所选模型或网关报错不接受 max_tokens（如部分 OpenAI 推理模型）时切换为 max_completion_tokens。",
+  "snapshot.export": "无损备份",
+  "snapshot.exporting": "备份中…",
+  "snapshot.exported": "已无损备份 {n} 条记忆（{size}）至 {path}",
+  "snapshot.copyPath": "复制路径",
+  "snapshot.import": "从备份恢复",
+  "snapshot.importTitle": "从无损备份恢复记忆",
+  "snapshot.importBody": "保留原始 ID、层级、画像与向量，跳过重复嵌入，用于本机迁移或回滚（跨应用纯文本同步请用下方 MemHub）。默认要求当前记忆库为空以防误覆盖。",
+  "snapshot.recentLabel": "最近备份（点击选择）",
+  "snapshot.recentEmpty": "snapshots 目录下还没有备份文件，可先点击「无损备份」或手动填入路径。",
+  "snapshot.itemSummary": "{n} 条 · {size}",
+  "snapshot.pathLabel": "备份文件路径",
+  "snapshot.pathPlaceholder": "~/.dsh/integrations/hy-memory/snapshots/hy-memory-snapshot-….json",
+  "snapshot.allowNonEmpty": "允许向非空记忆库合并写入",
+  "snapshot.importConfirm": "开始恢复",
+  "snapshot.importing": "恢复中…",
+  "snapshot.imported": "已恢复 {n} 条记忆（重嵌 {reEmbedded} 条）",
+  "snapshot.pathRequired": "请填写备份文件路径",
+  "snapshot.error.notEmpty": "当前记忆库非空：请先清除或勾选「允许向非空记忆库合并写入」",
+  "snapshot.error.missing": "找不到该备份文件，请检查路径",
+  "snapshot.error.embeddingMismatch": "备份向量维度与当前嵌入模型不一致",
+  "snapshot.error.userMismatch": "备份所属用户与当前配置不一致"
 };
 
 // locale/en.json
@@ -522,6 +564,8 @@ var en_default = {
   "common.hideDetails": "Hide details",
   "banner.notReady.title": "Hy-Memory sidecar is not ready",
   "banner.notReady.body": "Sidecar state: {state}. Recall and capture resume after it starts.",
+  "banner.upgrading.title": "Upgrading Hy-Memory engine SDK",
+  "banner.upgrading.body": "Updating in place to hy-memory {target}; memory resumes automatically once done.",
   "banner.lastError": "Last error: {message}",
   "banner.error": "Could not read memory status: {message}",
   "banner.start": "Start sidecar",
@@ -570,6 +614,8 @@ var en_default = {
   "memhub.error.generic": "The action failed: {message}",
   "state.ready": "Ready",
   "state.starting": "Starting",
+  "state.installing": "Installing environment",
+  "state.upgrading": "Upgrading engine SDK",
   "state.stopped": "Stopped",
   "state.error": "Error",
   "state.unknown": "Unknown",
@@ -752,6 +798,13 @@ var en_default = {
   "usage.lexical": "Lexical fallback",
   "usage.lexicalHint": "when semantic recall came up short",
   "usage.modelFailing": "The model failed {count} times in a row ({code}); switch it under Memory engine",
+  "usage.modelFailing.outputTruncated": "Model failed {count} times in a row ({code}): output hit the token cap — raise Max tokens or disable thinking under Memory engine",
+  "usage.modelFailing.emptyResponse": "Model failed {count} times in a row ({code}): empty reply (often thinking spending the whole budget) — disable thinking or pick another model",
+  "usage.modelFailing.embeddingFailed": "Model failed {count} times in a row ({code}): embedding request failed — check embedding settings or network",
+  "usage.modelFailing.reconcileFailed": "Model failed {count} times in a row ({code}): malformed reconcile output — try a stronger instruction-following model",
+  "usage.modelFailing.llmUnavailable": "Model failed {count} times in a row ({code}): model endpoint unreachable — check gateway and API key",
+  "usage.modelFailing.llmError": "Model failed {count} times in a row ({code}): upstream model request failed (often provider overload, rate limit, or unsupported params) — switch model under Memory engine or retry later",
+  "usage.modelFailing.detail": "Detail: {detail}",
   "usage.intro": "What the memory engine did in this process and what it injected. The model is chosen under Memory engine below.",
   "engine.modelEmpty": "This profile offers no models",
   "erase.action": "Erase all data",
@@ -801,7 +854,34 @@ var en_default = {
   "why.usage.no_overlap": "no overlap found in the reply",
   "why.usage.unknown": "not judgeable (memory too short)",
   "diag.maintenance": "Last clean-up",
-  "diag.maintenanceValue": "{time} · merged {n} duplicates"
+  "diag.maintenanceValue": "{time} · merged {n} duplicates",
+  "diag.sdkVersion": "Engine SDK version",
+  "diag.sdkBehind": "Running engine SDK v{current} (target v{target}). You can retry the upgrade.",
+  "diag.sdkUpgradeFailed": "Engine SDK upgrade to v{target} failed (still running on v{current}): {error}",
+  "diag.sdkRetryUpgrade": "Retry upgrade",
+  "engine.outputTokenParam": "Output token parameter",
+  "engine.outputTokenHint": "Defaults to max_tokens; switch to max_completion_tokens only when the selected model or gateway rejects max_tokens (e.g. some OpenAI reasoning models).",
+  "snapshot.export": "Lossless backup",
+  "snapshot.exporting": "Backing up…",
+  "snapshot.exported": "Backed up {n} memories ({size}) to {path}",
+  "snapshot.copyPath": "Copy path",
+  "snapshot.import": "Restore backup",
+  "snapshot.importTitle": "Restore memories from lossless backup",
+  "snapshot.importBody": "Preserves original IDs, layers, profile and vectors without re-embedding, for local migration or rollback (use MemHub below for plain-text cross-app sync). Requires an empty store by default to prevent accidental overwrites.",
+  "snapshot.recentLabel": "Recent backups (click to select)",
+  "snapshot.recentEmpty": "No backups in snapshots/ yet — run Lossless backup first or enter a path manually.",
+  "snapshot.itemSummary": "{n} memories · {size}",
+  "snapshot.pathLabel": "Backup file path",
+  "snapshot.pathPlaceholder": "~/.dsh/integrations/hy-memory/snapshots/hy-memory-snapshot-….json",
+  "snapshot.allowNonEmpty": "Allow merging into a non-empty store",
+  "snapshot.importConfirm": "Restore",
+  "snapshot.importing": "Restoring…",
+  "snapshot.imported": "Restored {n} memories ({reEmbedded} re-embedded)",
+  "snapshot.pathRequired": "Please enter a backup file path",
+  "snapshot.error.notEmpty": "Store is not empty: purge first or enable merging into a non-empty store",
+  "snapshot.error.missing": "Backup file not found; check the path",
+  "snapshot.error.embeddingMismatch": "Backup embedding dimensions do not match the active embedder",
+  "snapshot.error.userMismatch": "Backup user_id does not match the current user"
 };
 
 // client-src/locale.js
@@ -1334,6 +1414,13 @@ var PANEL_CSS = `
 .hm-dangerAction,
 .hm-dangerAction:hover { color:var(--dsw-alias-state-error-primary) !important; border-color:var(--dsw-alias-state-error-primary) !important; }
 .hm-dupeHint { font-size:11px; color:var(--dsw-alias-label-secondary); }
+.hm-snapshotList { display:flex; flex-direction:column; gap:6px; max-height:180px; overflow:auto; }
+.hm-snapshotOption { appearance:none; width:100%; text-align:left; display:flex; flex-direction:column; gap:2px; padding:8px 10px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; cursor:pointer; }
+.hm-snapshotOption:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.hm-snapshotOption[data-selected="true"] { border-color:var(--dsw-alias-brand-primary); background:var(--dsw-alias-interactive-bg-hover); }
+.hm-snapshotMeta { font-size:11px; color:var(--dsw-alias-label-secondary); display:flex; gap:8px; flex-wrap:wrap; }
+.hm-upgradeNotice { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 10px; border-radius:8px; border:1px solid var(--dsw-alias-state-warn-primary); background:var(--dsw-alias-bg-layer-2); font-size:12px; color:var(--dsw-alias-label-secondary); }
+.hm-inlineAction { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .hm-captureToggle { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--dsw-alias-label-secondary); cursor:pointer; }
 .hm-captureCheck { width:13px; height:13px; margin:0; accent-color:var(--dsw-alias-brand-primary); cursor:pointer; }
 .hm-captureCheck:disabled { cursor:not-allowed; opacity:0.5; }
@@ -1531,6 +1618,40 @@ function kindLabel(t, kind) {
   const key = `activity.kind.${kind}`;
   const value = t(key);
   return value === key ? kind : value;
+}
+function sidecarStateLabel(t, sidecar) {
+  if (sidecar?.state === "installing" && sidecar?.venvReady === true) {
+    return t("state.upgrading");
+  }
+  return stateLabel(t, sidecar?.state);
+}
+function modelFailureMessage(t, health) {
+  const count = asNumber(health?.consecutive);
+  const code = String(health?.lastCode || "").trim();
+  const lastError = String(health?.lastError || "").trim();
+  const raw = code || lastError;
+  const upper = `${code} ${lastError}`.toUpperCase();
+  const known = [
+    ["OUTPUT_TRUNCATED", "usage.modelFailing.outputTruncated"],
+    ["EMPTY_RESPONSE", "usage.modelFailing.emptyResponse"],
+    ["EMBEDDING_FAILED", "usage.modelFailing.embeddingFailed"],
+    ["JSON_PARSE_FAILED", "usage.modelFailing.reconcileFailed"],
+    ["RECONCILE_FAILED", "usage.modelFailing.reconcileFailed"],
+    ["LLM_UNAVAILABLE", "usage.modelFailing.llmUnavailable"],
+    ["LLM_ERROR", "usage.modelFailing.llmError"]
+  ];
+  let text = t("usage.modelFailing", { count, code: raw });
+  for (const [token, key] of known) {
+    if (upper.includes(token)) {
+      text = t(key, { count, code: raw });
+      break;
+    }
+  }
+  if (lastError && lastError !== code) {
+    const brief = lastError.length > 160 ? `${lastError.slice(0, 160)}…` : lastError;
+    text = `${text} ${t("usage.modelFailing.detail", { detail: brief })}`;
+  }
+  return text;
 }
 function tierLabel(t, tier) {
   if (!TIERS.includes(tier)) return tier;
@@ -2216,6 +2337,17 @@ function SettingsSection(props) {
   const [eraseBusy, setEraseBusy] = React2.useState(false);
   const [eraseUsage, setEraseUsage] = React2.useState(null);
   const [eraseError, setEraseError] = React2.useState("");
+  const [snapshotBusy, setSnapshotBusy] = React2.useState("");
+  const [snapshotNotice, setSnapshotNotice] = React2.useState("");
+  const [snapshotExportedPath, setSnapshotExportedPath] = React2.useState("");
+  const [snapshotPathCopied, setSnapshotPathCopied] = React2.useState(false);
+  const [snapshotError, setSnapshotError] = React2.useState("");
+  const [snapshotOpen, setSnapshotOpen] = React2.useState(false);
+  const [snapshotPath, setSnapshotPath] = React2.useState("");
+  const [snapshotMerge, setSnapshotMerge] = React2.useState(false);
+  const [snapshotItems, setSnapshotItems] = React2.useState([]);
+  const [snapshotLoading, setSnapshotLoading] = React2.useState(false);
+  const snapshotCopyTimer = React2.useRef(null);
   const [narratives, setNarratives] = React2.useState({ items: [], error: "" });
   const [profileState, setProfileState] = React2.useState({ data: null, error: "" });
   const [purgeText, setPurgeText] = React2.useState("");
@@ -2261,6 +2393,7 @@ function SettingsSection(props) {
       provider: model.provider ?? "",
       model: model.model ?? "",
       maxTokens: model.maxTokens ?? 4096,
+      outputTokenParameter: model.outputTokenParameter === "max_completion_tokens" ? "max_completion_tokens" : "max_tokens",
       timeoutMs: model.timeoutMs ?? 18e4,
       halfLifeDays: status?.recall?.halfLifeDays ?? 30,
       concurrency: status?.captureSettings?.concurrency ?? 2,
@@ -2281,6 +2414,7 @@ function SettingsSection(props) {
           provider: engine.provider,
           model: engine.model,
           maxTokens: Number(engine.maxTokens) || 4096,
+          outputTokenParameter: engine.outputTokenParameter === "max_completion_tokens" ? "max_completion_tokens" : "max_tokens",
           timeoutMs: Number(engine.timeoutMs) || 18e4,
           disableReasoning: engine.disableReasoning !== false
         },
@@ -2303,6 +2437,7 @@ function SettingsSection(props) {
     if (dupeNoticeTimer.current !== null) clearTimeout(dupeNoticeTimer.current);
     if (savedTimer.current !== null) clearTimeout(savedTimer.current);
     if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    if (snapshotCopyTimer.current !== null) clearTimeout(snapshotCopyTimer.current);
   }, []);
   React2.useEffect(() => {
     let cancelled = false;
@@ -2913,8 +3048,8 @@ function SettingsSection(props) {
     if (masterOff) return null;
     if (statusLoading && status === null) return null;
     if (sidecarReady && statusError === "") return null;
-    const title = t("banner.notReady.title");
-    const body = statusError !== "" ? t("banner.error", { message: statusError }) : t("banner.notReady.body", { state: stateLabel(t, sidecar?.state) });
+    const title = sidecar?.state === "installing" && sidecar?.venvReady === true ? t("banner.upgrading.title") : t("banner.notReady.title");
+    const body = statusError !== "" ? t("banner.error", { message: statusError }) : sidecar?.state === "installing" && sidecar?.venvReady === true ? t("banner.upgrading.body", { target: sidecar?.targetSdkVersion || "" }) : t("banner.notReady.body", { state: sidecarStateLabel(t, sidecar) });
     const children = [
       h(
         "div",
@@ -3524,6 +3659,196 @@ function SettingsSection(props) {
       setEraseBusy(false);
     }
   };
+  const loadSnapshots = async () => {
+    setSnapshotLoading(true);
+    try {
+      const data = await api.snapshotList();
+      const items = asArray(data?.items);
+      setSnapshotItems(items);
+      if (snapshotPath.trim() === "" && items.length > 0 && typeof items[0]?.path === "string") {
+        setSnapshotPath(items[0].path);
+      }
+    } catch {
+      setSnapshotItems([]);
+    } finally {
+      setSnapshotLoading(false);
+    }
+  };
+  const openSnapshotModal = () => {
+    setSnapshotError("");
+    setSnapshotOpen(true);
+    void loadSnapshots();
+  };
+  const copySnapshotPath = async () => {
+    if (snapshotExportedPath === "") return;
+    const ok = await copyToClipboard(snapshotExportedPath);
+    if (!ok) return;
+    setSnapshotPathCopied(true);
+    if (snapshotCopyTimer.current !== null) clearTimeout(snapshotCopyTimer.current);
+    snapshotCopyTimer.current = setTimeout(() => {
+      setSnapshotPathCopied(false);
+    }, COPY_FEEDBACK_MS);
+  };
+  const exportSnapshot = async () => {
+    if (snapshotBusy !== "") return;
+    setSnapshotBusy("export");
+    setSnapshotError("");
+    setSnapshotNotice("");
+    setSnapshotExportedPath("");
+    setSnapshotPathCopied(false);
+    try {
+      const data = await api.snapshotExport({ includeEmbeddings: true });
+      const path = String(data?.path ?? "");
+      setSnapshotNotice(t("snapshot.exported", {
+        n: asNumber(data?.count),
+        size: formatBytes2(asNumber(data?.bytes)),
+        path
+      }));
+      if (path !== "") {
+        setSnapshotExportedPath(path);
+        setSnapshotPath(path);
+      }
+    } catch (error) {
+      setSnapshotError(errorMessage(error));
+    } finally {
+      setSnapshotBusy("");
+    }
+  };
+  const importSnapshot = async () => {
+    if (snapshotBusy !== "") return;
+    const target = snapshotPath.trim();
+    if (!target) {
+      setSnapshotError(t("snapshot.pathRequired"));
+      return;
+    }
+    setSnapshotBusy("import");
+    setSnapshotError("");
+    setSnapshotNotice("");
+    setSnapshotExportedPath("");
+    try {
+      const data = await api.snapshotImport({ path: target, requireEmpty: !snapshotMerge });
+      setSnapshotOpen(false);
+      setSnapshotNotice(t("snapshot.imported", {
+        n: asNumber(data?.imported),
+        reEmbedded: asNumber(data?.reEmbedded)
+      }));
+      refresh();
+    } catch (error) {
+      const code = error?.code ?? "";
+      setSnapshotError(
+        code === "snapshot_target_not_empty" ? t("snapshot.error.notEmpty") : code === "snapshot_missing" ? t("snapshot.error.missing") : code === "embedding_mismatch" ? t("snapshot.error.embeddingMismatch") : code === "snapshot_user_mismatch" ? t("snapshot.error.userMismatch") : errorMessage(error)
+      );
+    } finally {
+      setSnapshotBusy("");
+    }
+  };
+  const renderSnapshotModal = () => h(
+    ui.Modal,
+    {
+      open: snapshotOpen,
+      onClose: () => {
+        if (snapshotBusy === "") {
+          setSnapshotOpen(false);
+          setSnapshotError("");
+        }
+      },
+      title: t("snapshot.importTitle"),
+      closeLabel: t("common.close"),
+      footer: h(
+        "div",
+        { className: "hm-row" },
+        h(ui.Button, {
+          size: "sm",
+          variant: "ghost",
+          "data-modal-autofocus": "",
+          onClick: () => {
+            setSnapshotOpen(false);
+            setSnapshotError("");
+          }
+        }, t("row.confirmDelete.cancel")),
+        h(ui.Button, {
+          size: "sm",
+          variant: "primary",
+          disabled: snapshotBusy !== "" || snapshotPath.trim() === "",
+          onClick: () => {
+            void importSnapshot();
+          }
+        }, snapshotBusy === "import" ? t("snapshot.importing") : t("snapshot.importConfirm"))
+      )
+    },
+    h("p", { className: "hm-muted" }, t("snapshot.importBody")),
+    h(
+      "div",
+      { className: "hm-field" },
+      h("span", { className: "hm-fieldLabel" }, t("snapshot.recentLabel")),
+      snapshotLoading ? h("p", { className: "hm-muted" }, t("common.loading")) : snapshotItems.length === 0 ? h("p", { className: "hm-muted" }, t("snapshot.recentEmpty")) : h(
+        "div",
+        { className: "hm-snapshotList", role: "listbox", "aria-label": t("snapshot.recentLabel") },
+        snapshotItems.map((item) => {
+          const selected = snapshotPath.trim() === item.path;
+          const stamp = item.exportedAt ? timeText(t, Date.parse(item.exportedAt) || item.mtimeMs, Date.now()) : "";
+          return h(
+            "button",
+            {
+              key: item.path,
+              type: "button",
+              role: "option",
+              "aria-selected": selected,
+              "data-selected": selected ? "true" : "false",
+              className: "hm-snapshotOption",
+              disabled: snapshotBusy !== "",
+              onClick: () => {
+                setSnapshotPath(item.path);
+                setSnapshotError("");
+              }
+            },
+            h("span", { className: "hm-mono" }, item.name),
+            h(
+              "span",
+              { className: "hm-snapshotMeta" },
+              h("span", null, t("snapshot.itemSummary", {
+                n: asNumber(item.count),
+                size: formatBytes2(asNumber(item.bytes))
+              })),
+              item.sdkVersion ? h("span", null, `SDK ${item.sdkVersion}`) : null,
+              stamp !== "" ? h("span", null, stamp) : null
+            )
+          );
+        })
+      )
+    ),
+    h(
+      "label",
+      { className: "hm-field hm-purgeField" },
+      h("span", { className: "hm-fieldLabel" }, t("snapshot.pathLabel")),
+      h(
+        "span",
+        { className: "hm-inputWrap" },
+        h("input", {
+          type: "text",
+          className: "hm-input",
+          value: snapshotPath,
+          disabled: snapshotBusy !== "",
+          placeholder: t("snapshot.pathPlaceholder"),
+          "aria-label": t("snapshot.pathLabel"),
+          onChange: (event) => setSnapshotPath(String(event.target.value ?? ""))
+        })
+      )
+    ),
+    h(
+      "label",
+      { className: "hm-captureToggle" },
+      h("input", {
+        type: "checkbox",
+        className: "hm-captureCheck",
+        checked: snapshotMerge,
+        disabled: snapshotBusy !== "",
+        onChange: (event) => setSnapshotMerge(event.target.checked)
+      }),
+      t("snapshot.allowNonEmpty")
+    ),
+    snapshotError !== "" ? h("p", { className: "hm-error", role: "alert" }, snapshotError) : null
+  );
   const formatBytes2 = (bytes) => {
     if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
     const units = ["B", "KB", "MB", "GB"];
@@ -3753,6 +4078,16 @@ function SettingsSection(props) {
         h("span", { className: "hm-fieldLabel" }, t("diag.mode")),
         h("span", { className: "hm-fieldValue" }, status?.mode ?? t("diag.unknown"))
       ),
+      ...sidecar?.sdkVersion || sidecar?.targetSdkVersion ? [h(
+        "div",
+        { key: "sdkVersion", className: "hm-field" },
+        h("span", { className: "hm-fieldLabel" }, t("diag.sdkVersion")),
+        h(
+          "span",
+          { className: "hm-fieldValue hm-mono" },
+          sidecar?.sdkVersion && sidecar?.targetSdkVersion && sidecar.sdkVersion !== sidecar.targetSdkVersion ? `${sidecar.sdkVersion} (target ${sidecar.targetSdkVersion})` : sidecar?.sdkVersion || sidecar?.targetSdkVersion
+        )
+      )] : [],
       h(
         "div",
         { key: "scene", className: "hm-field" },
@@ -3880,10 +4215,32 @@ function SettingsSection(props) {
           "span",
           { className: "hm-fieldValue" },
           h(ui.StateDot, { state: dotState(sidecar?.state) }),
-          stateLabel(t, sidecar?.state),
+          sidecarStateLabel(t, sidecar),
           sidecar?.port ? h("span", { className: "hm-mono" }, `:${sidecar.port}`) : null
         )
       ),
+      sidecar?.upgradeError || sidecar?.sdkVersion && sidecar?.targetSdkVersion && sidecar.sdkVersion !== sidecar.targetSdkVersion ? h(
+        "div",
+        { className: "hm-upgradeNotice", role: "status" },
+        h(
+          "span",
+          { title: sidecar?.upgradeError || void 0 },
+          sidecar?.upgradeError ? t("diag.sdkUpgradeFailed", {
+            current: sidecar?.sdkVersion || t("diag.unknown"),
+            target: sidecar?.targetSdkVersion || "",
+            error: sidecar.upgradeError
+          }) : t("diag.sdkBehind", {
+            current: sidecar?.sdkVersion || t("diag.unknown"),
+            target: sidecar?.targetSdkVersion || ""
+          })
+        ),
+        h(ui.Button, {
+          size: "sm",
+          variant: "outline",
+          disabled: starting,
+          onClick: startSidecar
+        }, starting ? t("banner.starting") : t("diag.sdkRetryUpgrade"))
+      ) : null,
       totalCount !== null ? h("p", { className: "hm-countLine" }, t("counts.total", { n: totalCount })) : null,
       context !== null && (memoryTokens > 0 || totalTokens > 0) ? h("p", { className: "hm-contextLine" }, t("diag.memoryTokens", { round: memoryTokens, total: totalTokens })) : null,
       pending !== null && pending > 0 ? h("p", { className: "hm-contextLine hm-pending" }, `${t("diag.pending", { n: pending })} · ${t("diag.pendingHint")}`) : null,
@@ -3902,6 +4259,22 @@ function SettingsSection(props) {
           className: `hm-dupeHint${dupeError !== "" ? " hm-error" : ""}`,
           role: "status"
         }, dupeHint()) : null,
+        h(ui.Button, {
+          size: "sm",
+          variant: "outline",
+          disabled: snapshotBusy !== "",
+          onClick: () => {
+            void exportSnapshot();
+          }
+        }, snapshotBusy === "export" ? t("snapshot.exporting") : t("snapshot.export")),
+        h(ui.Button, {
+          size: "sm",
+          variant: "outline",
+          disabled: snapshotBusy !== "",
+          onClick: () => {
+            openSnapshotModal();
+          }
+        }, t("snapshot.import")),
         h(ui.Button, {
           size: "sm",
           variant: "outline",
@@ -3926,7 +4299,22 @@ function SettingsSection(props) {
         purgeHint() !== "" ? h("span", {
           className: `hm-dupeHint${purgeError !== "" ? " hm-error" : ""}`,
           role: "status"
-        }, purgeHint()) : null
+        }, purgeHint()) : null,
+        snapshotNotice !== "" || snapshotError !== "" && !snapshotOpen ? h(
+          "span",
+          { className: "hm-inlineAction" },
+          h("span", {
+            className: `hm-dupeHint${snapshotError !== "" && !snapshotOpen ? " hm-error" : ""}`,
+            role: "status"
+          }, snapshotError !== "" && !snapshotOpen ? snapshotError : snapshotNotice),
+          snapshotExportedPath !== "" && snapshotError === "" ? h(ui.Button, {
+            size: "sm",
+            variant: "ghost",
+            onClick: () => {
+              void copySnapshotPath();
+            }
+          }, snapshotPathCopied ? t("row.copied") : t("snapshot.copyPath")) : null
+        ) : null
       ),
       diagOpen ? h("dl", { className: "hm-grid" }, details) : null,
       diagOpen ? h("pre", { className: "hm-pre" }, JSON.stringify(status, null, 2)) : null
@@ -3993,11 +4381,7 @@ function SettingsSection(props) {
         h("h2", { className: "hm-h2" }, t("usage.title"))
       ),
       h("p", { className: "hm-muted" }, t("usage.intro")),
-      health && health.healthy === false ? h(
-        "p",
-        { className: "hm-error" },
-        t("usage.modelFailing", { count: health.consecutive, code: health.lastCode || health.lastError || "" })
-      ) : null,
+      health && health.healthy === false ? h("p", { className: "hm-error", title: health.lastError || void 0 }, modelFailureMessage(t, health)) : null,
       h(
         "div",
         { className: "hm-usageGrid" },
@@ -4109,6 +4493,21 @@ function SettingsSection(props) {
           h(
             "label",
             { className: "hm-field" },
+            h("span", { className: "hm-fieldLabel" }, t("engine.outputTokenParam")),
+            h(
+              "select",
+              {
+                className: "hm-input",
+                value: engine.outputTokenParameter === "max_completion_tokens" ? "max_completion_tokens" : "max_tokens",
+                onChange: (event) => setEngine({ ...engine, outputTokenParameter: event.target.value })
+              },
+              h("option", { value: "max_tokens" }, "max_tokens"),
+              h("option", { value: "max_completion_tokens" }, "max_completion_tokens")
+            )
+          ),
+          h(
+            "label",
+            { className: "hm-field" },
             h("span", { className: "hm-fieldLabel" }, t("engine.timeoutMs")),
             h("input", {
               className: "hm-input",
@@ -4187,6 +4586,7 @@ function SettingsSection(props) {
           )
         ),
         h("p", { className: "hm-muted" }, t("engine.hint")),
+        h("p", { className: "hm-muted" }, t("engine.outputTokenHint")),
         h(
           "div",
           { className: "hm-row" },
@@ -4320,7 +4720,8 @@ function SettingsSection(props) {
     renderDupeModal(),
     renderWhyModal(),
     renderPurgeModal(),
-    renderEraseModal()
+    renderEraseModal(),
+    renderSnapshotModal()
   );
 }
 

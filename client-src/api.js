@@ -192,4 +192,8 @@ export const api = {
   memhubExport: () => request('memhub/export'),
   memhubPull: () => request('memhub/pull'),
   memhubImport: (path) => request('memhub/import', typeof path === 'string' && path !== '' ? { path } : {}),
+  // SDK-native lossless snapshot backup & restore (hy-memory >= 2.0.16).
+  snapshotList: () => request('snapshot/list', {}),
+  snapshotExport: (opts) => request('snapshot/export', opts ?? {}),
+  snapshotImport: (payload) => request('snapshot/import', payload ?? {}),
 }

@@ -22,7 +22,9 @@ const usable = (() => {
 
 test('a stopped sidecar can be started again before the old child exits', { skip: !usable }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'hy-wake-test-'))
+  const prevSkip = process.env.HY_MEMORY_SKIP_SDK_UPGRADE
   process.env.DSH_HOME = home
+  process.env.HY_MEMORY_SKIP_SDK_UPGRADE = '1'
   mkdirSync(join(home, 'integrations', 'hy-memory'), { recursive: true })
   symlinkSync(realVenv, join(home, 'integrations', 'hy-memory', 'venv'), 'dir')
 
@@ -45,13 +47,17 @@ test('a stopped sidecar can be started again before the old child exits', { skip
     assert.ok(Date.now() - started < 20_000, 'the wake-up finishes in seconds')
   } finally {
     sidecar.stop()
+    if (prevSkip === undefined) delete process.env.HY_MEMORY_SKIP_SDK_UPGRADE
+    else process.env.HY_MEMORY_SKIP_SDK_UPGRADE = prevSkip
     rmSync(home, { recursive: true, force: true })
   }
 })
 
 test('a missing route retries instead of latching the sidecar into idle+error', { skip: !usable }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'hy-startretry-'))
+  const prevSkip = process.env.HY_MEMORY_SKIP_SDK_UPGRADE
   process.env.DSH_HOME = home
+  process.env.HY_MEMORY_SKIP_SDK_UPGRADE = '1'
   mkdirSync(join(home, 'integrations', 'hy-memory'), { recursive: true })
   symlinkSync(realVenv, join(home, 'integrations', 'hy-memory', 'venv'), 'dir')
 
@@ -68,6 +74,8 @@ test('a missing route retries instead of latching the sidecar into idle+error', 
     assert.match(sidecar.status().lastError, /No OpenAI-compatible provider/, 'the reason is recorded')
   } finally {
     sidecar.stop()
+    if (prevSkip === undefined) delete process.env.HY_MEMORY_SKIP_SDK_UPGRADE
+    else process.env.HY_MEMORY_SKIP_SDK_UPGRADE = prevSkip
     rmSync(home, { recursive: true, force: true })
   }
 })
